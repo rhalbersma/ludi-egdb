@@ -460,6 +460,39 @@ struct Group {
         }
 };
 
+// The local indices, numbered for side `to`, of the positions that differ from p (at local index gp) by one move of one of
+// mover's kings. The men stay, so what does not depend on the move is computed once: for a king of the low-order set all
+// but its own rank, else the configuration's part (see king_moved)
+class KingMoveIndex {
+        Group const& g_;
+        std::array<bitboard, 2> k_;
+        int mover_;
+        bool dual_, low_;
+        bitboard domain_;                                               // low_: the squares the mover's kings are ranked in, else the free squares
+        std::uint64_t base_;
+
+public:
+        KingMoveIndex(Group const& g, Pos const& p, std::uint64_t gp, int mover, int to)
+                : g_(g), k_{ p.k[0], p.k[1] }, mover_(mover), dual_(g.dual(to)), low_(g.dual(p.stm) == dual_ && mover == (dual_ ? 0 : 1)),
+                  domain_(FULL - p.m[0] - p.m[1])
+        {
+                if (low_) {
+                        domain_ -= p.k[1 - mover];
+                        base_ = gp - gp % (dual_ ? g.mi->nkd2 : g.mi->nk2);
+                } else if (g.dual(p.stm) == dual_) base_ = gp - gp % g.K;
+                else base_ = (dual_ ? g.mi->men_index_dual(p.m[0], p.m[1]) : g.mi->men_index(p.m[0], p.m[1])) * g.K;
+        }
+        // change: the square a king leaves and the one it reaches
+        std::uint64_t operator()(bitboard const& change) const
+        {
+                bitboard const moved = k_[std::size_t(mover_)] ^ change;
+                if (low_) return base_ + rank_in(moved, domain_);
+                bitboard const& w = mover_ == 0 ? moved : k_[0];
+                bitboard const& b = mover_ == 1 ? moved : k_[1];
+                return base_ + (dual_ ? g_.mi->king_index_dual(domain_, w, b) : g_.mi->king_index(domain_, w, b));
+        }
+};
+
 // the tempo of a colour's men: the rows they still have to go (White up to row 0, Black down to the last row)
 int white_tempo(bitboard const& wm) { int t = 0; for (auto const sq : wm) t += row_of(int(sq)); return t; }
 int black_tempo(bitboard const& bm) { int t = 0; for (auto const sq : bm) t += BOARD_H - 1 - row_of(int(sq)); return t; }

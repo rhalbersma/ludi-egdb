@@ -1613,8 +1613,12 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 std::uint8_t c = t[q];
                 while (c == UNKNOWN) if (t.cells.cas(q, c, CHANGED)) return;
         };
+        // for the comparison: the passes in EGDB_OLD_MOVES (0: pass 0, F: forward, R: retrograde) on the earlier move generator
+        static std::string const old_moves = std::getenv("EGDB_OLD_MOVES") ? std::getenv("EGDB_OLD_MOVES") : "";
+        static bool const old_pass0 = old_moves.contains('0'), old_forward = old_moves.contains('F'), old_retro = old_moves.contains('R');
         auto const retro = [&](Place const& w, auto&& f) {      // f: the cells of its predecessors, in the other side's table
-                for_each_inside_predecessor(g, w.p, w.gp, f);
+                if (old_retro) for_each_inside_predecessor(g, w.p, w.gp, f);
+                else ludi_moves::for_each_predecessor_inside(g, w.p, w.gp, men_inside(), f);
         };
         auto const mark_wins = [&](Table const& into, Place const& w, int e) {  // a loss in e: its predecessors won in e + 1
                 std::uint8_t v = FRESH_WIN;
@@ -1631,7 +1635,6 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 std::uint8_t const r = next_wdl(p, mv);
                 return r == WDL_LOSS ? win(1) : r == WDL_DRAW ? std::uint16_t(0) : loss(1);
         };
-        static bool const old_pass0 = std::getenv("EGDB_PASS0_OLD") != nullptr;
         auto const exits_value = [&](Pos const& p) -> std::uint16_t {
                 int wn = INF, l = 0;
                 bool drawn = false;
@@ -1744,14 +1747,15 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 Pos const& p = w.p;
                 std::uint64_t const gp = w.gp;
                 int worst = 0;
-                bool const all = for_each_move(pad_pos(p), [&](MoveRef const& m) {
-                        if (!inside_ref(m)) return true;
-                        std::uint8_t const c = other[successor_index(g, p, gp, m)];
+                auto const wins = [&](std::uint64_t successor) {
+                        std::uint8_t const c = other[successor];
                         if (!ord) return c == WON || c == FRESH_WIN;
                         if (!won(c) || win_depth(c) > ply - 1) return false;
                         worst = std::max(worst, win_depth(c));
                         return true;
-                });
+                };
+                bool const all = old_forward ? for_each_move(pad_pos(p), [&](MoveRef const& m) { return !inside_ref(m) || wins(successor_index(g, p, gp, m)); })
+                                             : ludi_moves::all_successors_inside(g, p, gp, men_inside(), wins);
                 if (!all) {
                         // the same cells: another thread may have marked this cell won meanwhile (a move of it leads to a loss)
                         if (own.same_cells(other)) { for (std::uint8_t c = CHANGED; c == CHANGED && !cells.cas(q, c, UNKNOWN);) {} }
@@ -1760,11 +1764,12 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 }
                 if (!ord) { cells.put(q, LOST); mark_wins(other, w, 0); return true; }
                 int e = worst + 1;
-                if (X)
+                if (X && old_forward)
                         for_each_move(pad_pos(p), [&](MoveRef const& m) {      // the exits all lose (else pass 0 wrote a win or EXIT_DRAW)
                                 if (!inside_ref(m)) e = std::max(e, plies(move_value(p, to_move(p, m))));
                                 return true;
                         });
+                else if (X) ludi_moves::for_each_quiet_exit(p, men_inside(), [&](Move const& mv) { e = std::max(e, plies(move_value(p, mv))); });
                 cells.put(q, loss_code(e));
                 if (e <= ply) mark_wins(other, w, e);
                 else note_depth(e + 1);

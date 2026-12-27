@@ -2,8 +2,8 @@
 #define EGDB_LUDI_MOVES_HPP
 
 // The moves of a position by Ludi-dctl, one stage at a time: captures, promotions, other man moves, king moves. A stage
-// can stop at its first move, or tell whether it has one, without a list of its moves. Included after src/egdb_6x6.cpp,
-// whose Pos it takes: the dense squares of a Pos are deposited onto the squares of Ludi-dctl's board, which has the same
+// can stop at its first move, or tell whether it has one, without a list of its moves. Included after src/egdb_6x6.cpp
+// and src/materials_6x6.hpp, whose Pos and Group it takes: the dense squares of a Pos are deposited onto the squares of Ludi-dctl's board, which has the same
 // squares in the same order with ghosts between its rows, and gathered back.
 #include <ludi/dctl/board.hpp>
 #include <ludi/dctl/rules.hpp>
@@ -39,6 +39,7 @@ using Captures = ludi::dctl::basic_jumps<V>;
 using Promotions = ludi::dctl::basic_promotions<V>;
 using ManMoves = ludi::dctl::basic_pawn_moves<V>;
 using KingMoves = ludi::dctl::basic_king_moves<V>;
+using Predecessors = ludi::dctl::basic_predecessor<V>;
 
 inline constexpr Set SQUARES = ludi::dctl::basic_mask<State::board_type>::squares;
 static_assert(SQUARES.size() == std::size_t(N));
@@ -102,6 +103,56 @@ template<class F>
         else ManMoves::all_of(s, [&](auto const& a) { k.any = true; return visit(a); });
         k.any = k.any || k.in;
         return k;
+}
+
+// The two squares of a quiet action, dense.
+template<class Action>
+[[gnu::always_inline]] inline bitboard change(Action const& a) { return to_dense(Set(a.from()) | a.dest()); }
+
+// Whether f holds for the index of every successor inside the group, up to the first one it fails for. For a position
+// that pass 0 left undecided: it has no capture, for captures are compulsory and leave the group.
+template<class F>
+[[gnu::always_inline]] inline bool all_successors_inside(Group const& g, Pos const& p, std::uint64_t gp, bool men_inside, F&& f)
+{
+        State const s = to_state(p);
+        int const us = p.stm, them = 1 - us;
+        KingMoveIndex const king_index(g, p, gp, us, them);
+        return KingMoves::all_of(s, [&](auto const& a) { return f(king_index(change(a))); }) &&
+               (!men_inside || ManMoves::all_of(s, [&](auto const& a) {
+                       Pos q = p;
+                       q.m[us] ^= change(a);
+                       q.stm = them;
+                       return f(g.index(q));
+               }));
+}
+
+// The moves of a position without a capture that leave the group.
+template<class F>
+void for_each_quiet_exit(Pos const& p, bool men_inside, F&& f)
+{
+        State const s = to_state(p);
+        auto const visit = [&](auto const& a) { f(to_move(p, a)); return true; };
+        Promotions::all_of(s, visit);
+        if (!men_inside) ManMoves::all_of(s, visit);
+}
+
+// The index of every position from which a king move, or a man move if those stay inside, leads to q at index gq. That
+// position may have a capture, and then the move was not legal: the caller knows it as decided.
+template<class F>
+[[gnu::always_inline]] inline void for_each_predecessor_inside(Group const& g, Pos const& q, std::uint64_t gq, bool men_inside, F&& f)
+{
+        int const mover = 1 - q.stm;
+        KingMoveIndex const king_index(g, q, gq, mover, mover);
+        Predecessors::all_of(to_state(q), [&](auto const& a) {
+                if (a.is_with_king()) f(king_index(change(a)));
+                else if (men_inside) {
+                        Pos p = q;
+                        p.m[mover] ^= change(a);
+                        p.stm = mover;
+                        f(g.index(p));
+                }
+                return true;
+        });
 }
 
 } // namespace ludi_moves
