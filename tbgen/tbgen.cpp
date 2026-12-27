@@ -114,6 +114,7 @@ inline bool stdout_is_terminal() { return ::isatty(STDOUT_FILENO) != 0; }
 #include <functional>
 #include <random>
 #include "../src/repair_vf.hpp"
+#include "../src/value_file.hpp"
 #include "../syzygy_layouts/tables.hpp"
 #include "../syzygy_layouts/package.hpp"
 #include <boost/hash2/xxhash.hpp>
@@ -414,20 +415,22 @@ public:
 
 std::uint16_t probe_file_value(Pos const& p0, Pos const& p, Material m);        // the probe files (below)
 
-// Where the values of a finished material are, for the exits of the one being built: decoded into memory, a byte per slot,
-// as far as there is room for it, or else in its full file. A direct table by the numbers of pieces, for a material and
-// for its mirror (Inputs)
+// Where the values of a finished material are, for the exits of the one being built: in memory, a slot each, as far as
+// there is room for them, or else in its full file, read a block at a time. A direct table by the numbers of pieces, for
+// a material and for its mirror (Inputs)
 struct Input {
         MatIndex const* index = nullptr;
+        ValueFile const* file = nullptr;
         std::array<std::uint8_t const*, 2> bytes{};             // per side to move of the stored material: its depth indices
-        std::array<sl::Table const*, 2> file{};
+        std::array<std::uint16_t const*, 2> words{};            // the same where they do not fit in a byte
         bool mirrored = false;                                  // the stored material is the mirror
         bool one = false;                                       // one-sided: with Black to move the mirror image is stored
 };
 class Inputs {
         std::size_t radix_ = 0;
         std::vector<Input> table_;
-        std::vector<std::vector<std::uint8_t>> decoded_;
+        struct Values { std::unique_ptr<std::uint8_t[]> bytes; std::unique_ptr<std::uint16_t[]> words; };
+        std::vector<Values> values_;
         std::size_t key(Material m) const
         {
                 return ((std::size_t(m.wm) * radix_ + std::size_t(m.wk)) * radix_ + std::size_t(m.bm)) * radix_ + std::size_t(m.bk);
@@ -445,13 +448,31 @@ public:
         }
 } g_inputs;
 
+// A slot of a file whose values are not in memory: each thread keeps the blocks it read last. The positions are visited in
+// index order, and those of one configuration of the men lead into few configurations, so most reads find their block
+int value_from_file(ValueFile const& f, int side, std::uint64_t i)
+{
+        struct Kept { ValueFile const* file = nullptr; int side = 0; std::uint64_t block = 0; std::vector<std::uint16_t> values; };
+        thread_local std::array<Kept, 64> cache;
+        std::uint64_t const b = i / ValueFile::BLOCK;
+        Kept& k = cache[(b * 2 + std::uint64_t(side) + std::hash<ValueFile const*>()(&f) / 64) % cache.size()];
+        if (k.file != &f || k.side != side || k.block != b) {
+                k.values.resize(ValueFile::BLOCK);
+                std::span const words(k.values);
+                bool const ok = f.wide() ? f.read(side, b, words) : f.read(side, b, std::span(reinterpret_cast<std::uint8_t*>(words.data()), words.size()));
+                if (!ok) { std::cerr << "a full file: a damaged block" << std::endl; std::exit(1); }
+                k.file = &f; k.side = side; k.block = b;
+        }
+        std::uint64_t const j = i % ValueFile::BLOCK;
+        return f.wide() ? int(k.values[j]) : int(reinterpret_cast<std::uint8_t const*>(k.values.data())[j]);
+}
+
 std::uint16_t input_value(Input const& in, Pos const& p0)
 {
         Pos const p = in.mirrored || (in.one && p0.stm == 1) ? mirror(p0) : p0;
         std::uint64_t const i = in.index->index(p);
-        std::uint8_t const* const b = in.bytes[std::size_t(p.stm)];
-        sl::Table const& T = *in.file[std::size_t(p.stm)];
-        return from_depth(Metric::dtm, b ? int(b[i]) : T.fn(T, i), 0);
+        std::size_t const s = std::size_t(p.stm);
+        return from_depth(Metric::dtm, in.bytes[s] ? int(in.bytes[s][i]) : in.words[s] ? int(in.words[s][i]) : value_from_file(*in.file, p.stm, i), 0);
 }
 
 // the value of a position for the side to move: the material being built from its sink, a finished one from its .dtm file
@@ -1422,6 +1443,14 @@ MemoryNeed memory_need(Material c)
         return m;
 }
 
+// the bytes the inputs of a build may take in memory: what writing the files needs more than the engine, and what the claim
+// (without one, three quarters of the machine's memory) leaves
+std::uint64_t input_room(MemoryNeed const& need)
+{
+        std::uint64_t const claim = g_mem_mb != 0 ? g_mem_mb << 20 : physical_bytes() / 4 * 3, used = g_group_files ? need.rung1 : need.rung0;
+        return need.spare + (claim > used ? claim - used : 0);
+}
+
 bool g_write_stats = false;                                     // the build option `stats`: a stats file per material
 
 // The stats of a range of slots of one side to move: the wins and the losses by plies, the draws, and the longest win
@@ -1535,8 +1564,8 @@ DepthCounts depth_counts(Material c, int side, Depths const& depths, ExecutionPo
         });
         return total;
 }
-template<class Depths>
-void full_sub_tables(Material c, Depths const& depths, std::array<DepthCounts, 2> const& counts, SubTables& out);
+template<class Depths, class ExecutionPolicy>
+std::uint64_t write_full_file(std::string const& dir, Material c, Depths const& depths, int longest, ExecutionPolicy const& policy);
 template<class Depths, class ExecutionPolicy>
 void probe_sub_tables(Material c, Depths const& depths, ExecutionPolicy const& policy, SubTables& out);
 FileBytes write_files(std::string const& dir, Material c, SubTables const& st);
@@ -1576,7 +1605,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         g_frozen = true;
         // the inputs in memory while the engine runs, in the room that writing the files will need
         auto const ti = std::chrono::steady_clock::now();
-        std::uint64_t const spare = memory_need(c).spare, tables = 2 * (groups.empty() ? 0 : std::ranges::max(groups, {}, &Group::P).P),
+        std::uint64_t const spare = input_room(memory_need(c)), tables = 2 * (groups.empty() ? 0 : std::ranges::max(groups, {}, &Group::P).P),
                             side_by_side = std::uint64_t(g_threads - 1) * tables;     // the engine's tables of a group per thread
         bool const room = side_by_side <= spare;
         g_inputs.open(c, room ? spare - side_by_side : spare, policy);
@@ -1637,13 +1666,12 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                 if (bytes_sink) bytes_sink->depths(s, lo, out);
                 else for (std::uint16_t& d : out) d = std::uint16_t(to_depth(Metric::dtm, sink->at(s, lo++)));
         };
-        std::array<DepthCounts, 2> counts;
         std::array<std::uint64_t, 2> wins{}, losses{};
         int longest = 0;
         for (int side = 0; side < sides(c); ++side) {
-                counts[std::size_t(side)] = depth_counts(c, side, depths, policy);
+                DepthCounts const counts = depth_counts(c, side, depths, policy);
                 for (std::size_t d = 1; d < DEPTHS; ++d) {
-                        std::uint64_t const n = counts[std::size_t(side)][d];
+                        std::uint64_t const n = counts[d];
                         if (n == 0) continue;
                         (is_win(from_depth(Metric::dtm, int(d), 0)) ? wins : losses)[std::size_t(side)] += n;
                         longest = int(d) - 1 > longest ? int(d) - 1 : longest;
@@ -1651,16 +1679,16 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         }
         if (g_write_stats) write_stats(dir, c, mi, [&](int s, std::uint64_t i) { return sink->at(s, i); }, policy);
         // the probe files, from the values in memory (as rtbgen compresses its tables before it exits): the full
-        // file's sub-tables (for the gens and vers that read c, and c's own ver) White then Black to move, then the
-        // .dtm's, then the .wdl's, one at a time, each grammar on the run's threads in a byte per position; then the
+        // file (for the gens and vers that read c, and c's own ver), then the sub-tables of the .dtm, White then Black to
+        // move, then the .wdl's, one at a time, each grammar on the run's threads in a byte per position; then the
         // files. A line each in the log, as each sub-table is done
         auto const tw = std::chrono::steady_clock::now();
         reset_peak_rss();
         SubTables st;
-        std::printf("%s writing: %d sub-tables, one at a time on %d threads (resident %s MB)\n", rtb::date_time().c_str(), (g_full ? 3 : 2) * sides(c), g_threads,
+        std::printf("%s writing: %d sub-tables, one at a time on %d threads (resident %s MB)\n", rtb::date_time().c_str(), 2 * sides(c), g_threads,
                     thousands(rss_bytes() >> 20).c_str());
+        if (g_full) write_full_file(dir, c, depths, longest, policy);
         write_log_head();
-        if (g_full) full_sub_tables(c, depths, counts, st);
         probe_sub_tables(c, depths, policy, st);
         FileBytes const fb = write_files(dir, c, st);
         double const t_write = seconds_since(tw);
@@ -2111,23 +2139,16 @@ void probe_sub_tables(Material c, Depths const& depths, ExecutionPolicy const& p
         sub_tables_of(c, 2, out, [&](int s) { sub_table(c, 2, s, source(s, wterm), left[std::size_t(s)].load(), wval, out); });
 }
 
-// the sub-tables of the full file of material c, full/<name>.full: the depth index of every slot, the capture
-// positions too (no don't-cares), in the format of the .dtm (Huffman codes on the pages); White then Black to move
-template<class Depths>
-void full_sub_tables(Material c, Depths const& depths, std::array<DepthCounts, 2> const& counts, SubTables& out)
+// the full file of material c, full/<name>.full (ValueFile): the depth index of every slot, the capture positions too
+template<class Depths, class ExecutionPolicy>
+std::uint64_t write_full_file(std::string const& dir, Material c, Depths const& depths, int longest, ExecutionPolicy const& policy)
 {
-        std::vector<std::uint16_t> dval;
-        std::array<std::uint8_t, DEPTHS> term{};
-        for (std::size_t d = 0; d < DEPTHS; ++d)
-                if (std::ranges::any_of(counts, [&](DepthCounts const& n) { return !n.empty() && n[d] != 0; })) { term[d] = std::uint8_t(dval.size()); dval.push_back(std::uint16_t(d)); }
-        sub_tables_of(c, 0, out, [&](int s) {
-                auto const source = [&, s](std::uint64_t lo, std::uint64_t hi, std::uint8_t* terminals) {
-                        for_each_chunk(depths, s, lo, hi, [&](std::uint64_t at, std::span<std::uint16_t const> d) {
-                                std::ranges::transform(d, terminals + (at - lo), [&](std::uint16_t x) { return term[x]; });
-                        });
-                };
-                sub_table(c, 0, s, source, 0, dval, out);
-        });
+        auto const t = std::chrono::steady_clock::now();
+        std::uint64_t const size = mat_index(c).size, n = std::uint64_t(sides(c)) * size;
+        std::uint64_t const bytes = ValueFile::write(probe_path(dir, c, "full"), probe_tag("full"), size, sides(c), longest + 1 > 255, depths, policy);
+        if (bytes == 0) { std::cerr << "cannot write " << probe_path(dir, c, "full") << std::endl; std::exit(1); }
+        std::cout << rtb::date_time() << " full file " << thousands(bytes) << " bytes (" << std::format("{:.3f}", 8.0 * double(bytes) / double(n)) << " bits/pos), " << duration(seconds_since(t)) << std::endl;
+        return bytes;
 }
 
 // the files of material c from their sub-tables (those built): each the sub-tables concatenated (syzygy_layouts' pack),
@@ -2187,11 +2208,38 @@ struct FlatTable {
 };
 struct ProbeFile { sl::Package K; std::array<sl::Table const*, 2> side{}; mutable std::array<FlatTable, 2> flat; bool in_memory = false; };
 std::map<std::pair<Material, int>, ProbeFile> g_files;          // (material, 0: .dtm, 1: .wdl); opened before the passes, then only read
+std::map<Material, ValueFile> g_full_files;                     // the same, the full files
+
+bool open_full_file(std::string const& dir, Material m, std::string* why)
+{
+        if (g_full_files.contains(m)) return true;
+        ValueFile f;
+        if (!f.open(probe_path(dir, m, "full"), probe_tag("full"), mat_index(m).size, sides(m), why)) return false;
+        g_full_files.emplace(m, std::move(f));
+        return true;
+}
+
+// c's own full file, the depth indices of side s
+template<class ExecutionPolicy>
+bool read_full_file(Material c, int s, std::vector<std::uint16_t>& out, ExecutionPolicy const& policy)
+{
+        ValueFile const& f = g_full_files.at(c);
+        out.resize(f.slots());
+        std::atomic<bool> ok{ true };
+        for_blocks<ValueFile::BLOCK>(policy, f.slots(), [&](std::uint64_t lo, std::uint64_t hi) {
+                std::span const words = std::span(out).subspan(lo, hi - lo);
+                if (f.wide()) { if (!f.read(s, lo / ValueFile::BLOCK, words)) ok = false; return; }
+                std::vector<std::uint8_t> bytes(words.size());
+                if (!f.read(s, lo / ValueFile::BLOCK, std::span(bytes))) ok = false;
+                std::ranges::copy(bytes, words.begin());
+        });
+        return ok;
+}
 
 // open one probe file of a stored material (once): its tag, its sub-tables, their sizes
 bool open_probe_file(std::string const& dir, Material m, std::string const& kind, std::string* why)
 {
-        int const k = kind == "wdl" ? 1 : kind == "full" ? 2 : 0;
+        int const k = kind == "wdl" ? 1 : 0;
         if (g_files.contains({ m, k })) return true;
         std::string const path = probe_path(dir, m, kind);
         if (g_frozen) { std::cerr << "not opened before the passes: " << path << std::endl; std::abort(); }
@@ -2225,7 +2273,7 @@ void open_inputs(std::string const& dir, Material c)
                         mat_index(m);
                         mat_index(mirror_of(m));
                         std::string why;
-                        if (!open_probe_file(dir, m, "full", &why)) { std::cerr << why << std::endl; std::exit(1); }
+                        if (!open_full_file(dir, m, &why)) { std::cerr << why << std::endl; std::exit(1); }
                 }
                 return;
         }
@@ -2254,10 +2302,6 @@ sl::Table const& probe_table(Material m, int kind, int stm)
 // one, else one read. p: p0 as stored (build_pos), in material m
 std::uint16_t probe_file_value(Pos const& p0, Pos const& p, Material m)
 {
-        if (g_full) {                                           // one read, whatever the position
-                sl::Table const& T = probe_table(m, 2, p.stm);
-                return from_depth(Metric::dtm, T.fn(T, mat_index(m).index(p)), 0);
-        }
         auto it = g_files.find({ m, 0 });
         if (it == g_files.end()) { std::cerr << "not opened before the passes: " << probe_name(m) << " dtm" << std::endl; std::abort(); }
         ProbeFile const& f = it->second;
@@ -2277,52 +2321,42 @@ std::uint16_t probe_file_value(Pos const& p0, Pos const& p, Material m)
 }
 
 // The inputs of a build of c, its successors' full files (open_inputs), within room bytes: the smallest ones first, for
-// they are looked up the most per position. The sub-tables are decoded side by side
+// they are looked up the most per position. Every block of every file by itself
 template<class ExecutionPolicy>
 void Inputs::open(Material c, std::uint64_t room, ExecutionPolicy const& policy)
 {
         if (!g_full) return;
+        if (char const* const e = std::getenv("EGDB_INPUTS_MB"); e && *e) room = std::stoull(e) << 20;
         radix_ = std::size_t(c.pieces()) + 1;
         table_.assign(radix_ * radix_ * radix_ * radix_, {});
-        struct Job { Material m; int side; std::uint64_t size; std::vector<std::uint8_t> bytes; };
-        std::vector<Job> jobs;
-        for (Material const m : successors_of(c)) {
-                Material const s = canonical(m);
-                ProbeFile const& f = g_files.at({ s, 2 });
-                Input const in{ &mat_index(s), {}, f.side, false, one_sided(s) };
-                table_[key(s)] = in;
-                if (mirror_of(s) != s) { table_[key(mirror_of(s))] = in; table_[key(mirror_of(s))].mirrored = true; }
-                for (int side = 0; side < sides(s); ++side) {
-                        sl::Table const& T = *f.side[std::size_t(side)];
-                        auto const wide = [&](int d) { return d != 0xffff && d > 254; };
-                        if (T.is_const ? !wide(int(T.const_value)) : std::ranges::none_of(T.g.val12, wide)) jobs.push_back({ s, side, in.index->size, {} });
-                }
-        }
-        auto const id = [](Job const& j) { return std::tuple(j.size, j.m, j.side); };
-        std::ranges::sort(jobs, {}, id);
-        jobs.erase(std::ranges::unique(jobs, {}, id).begin(), jobs.end());
+        std::vector<Material> ms = successors_of(c);
+        auto const bytes = [](Material m) { return std::uint64_t(sides(m)) * mat_index(m).size * (g_full_files.at(m).wide() ? 2 : 1); };
+        std::ranges::stable_sort(ms, {}, bytes);
+        struct Block { Input const* in; Material m; int side; std::uint64_t b; };
+        std::vector<Block> work;
         std::uint64_t used = 0;
-        jobs.erase(std::ranges::find_if(jobs, [&](Job const& j) { return (used += j.size) > room; }), jobs.end());
-        // every page of every sub-table by itself
-        struct Pages { Job const* job; std::uint8_t* out; sl::Decoder const* decode; std::uint32_t first, last; };
-        constexpr std::uint32_t PAGES = 16;
-        std::vector<Pages> work;
-        std::deque<sl::Decoder> decoders;
-        for (Job& j : jobs) {
-                sl::Table const& T = *g_files.at({ j.m, 2 }).side[std::size_t(j.side)];
-                j.bytes.assign(j.size, T.is_const ? std::uint8_t(T.const_value) : std::uint8_t(0));
-                if (T.is_const) continue;
-                decoders.emplace_back(T);
-                for (std::uint32_t b = 0; b < T.num_pages; b += PAGES) work.push_back({ &j, j.bytes.data(), &decoders.back(), b, std::min(b + PAGES, std::uint32_t(T.num_pages)) });
+        for (Material const m : ms) {
+                ValueFile const& f = g_full_files.at(m);
+                std::uint64_t const size = mat_index(m).size;
+                Input in{ .index = &mat_index(m), .file = &f, .one = one_sided(m) };
+                used += bytes(m);
+                Input& stored = table_[key(m)];
+                for (int side = 0; side < sides(m) && used <= room; ++side) {
+                        Values& v = values_.emplace_back();             // (not zeroed: the pages are first touched by the threads that fill them)
+                        if (f.wide()) in.words[std::size_t(side)] = (v.words = std::make_unique_for_overwrite<std::uint16_t[]>(size)).get();
+                        else in.bytes[std::size_t(side)] = (v.bytes = std::make_unique_for_overwrite<std::uint8_t[]>(size)).get();
+                        for (std::uint64_t b = 0; b < ValueFile::blocks(size); ++b) work.push_back({ &stored, m, side, b });
+                }
+                stored = in;
+                if (Material const w = mirror_of(m); w != m) { in.mirrored = true; table_[key(w)] = in; }
         }
-        std::for_each(policy, work.begin(), work.end(), [](Pages const& w) {
-                for (std::uint32_t b = w.first; b < w.last; ++b)
-                        if (std::string why; !w.decode->page(b, w.out + w.decode->begin(b), &why)) { std::cerr << probe_name(w.job->m) << " full: " << why << std::endl; std::exit(1); }
+        std::for_each(policy, work.begin(), work.end(), [](Block const& w) {
+                std::uint64_t const lo = w.b * ValueFile::BLOCK, n = std::min(ValueFile::BLOCK, w.in->index->size - lo);
+                std::size_t const s = std::size_t(w.side);
+                bool const ok = w.in->bytes[s] ? w.in->file->read(w.side, w.b, std::span(const_cast<std::uint8_t*>(w.in->bytes[s]) + lo, n))
+                                               : w.in->file->read(w.side, w.b, std::span(const_cast<std::uint16_t*>(w.in->words[s]) + lo, n));
+                if (!ok) { std::cerr << probe_name(w.m) << " full: a damaged block" << std::endl; std::exit(1); }
         });
-        for (Job& j : jobs) {
-                table_[key(j.m)].bytes[std::size_t(j.side)] = table_[key(mirror_of(j.m))].bytes[std::size_t(j.side)] = j.bytes.data();
-                decoded_.push_back(std::move(j.bytes));         // (the move keeps the data where they are)
-        }
 }
 
 // The .dtm files opened by open_inputs (all but c's own), decoded into memory (for the command full, which resolves every
@@ -2566,17 +2600,18 @@ bool tbver_full_material(std::string const& dir, Material c, ExecutionPolicy con
         int const ns = sides(c);
         open_inputs(dir, c);                                    // g_full: the full files of the materials one move leads into
         std::string why;
-        if (!open_probe_file(dir, c, "full", &why) || !open_probe_file(dir, c, "dtm", &why) || !open_probe_file(dir, c, "wdl", &why)) { std::cerr << why << std::endl; return false; }
+        if (!open_full_file(dir, c, &why) || !open_probe_file(dir, c, "dtm", &why) || !open_probe_file(dir, c, "wdl", &why)) { std::cerr << why << std::endl; return false; }
         g_current = c;
         g_frozen = true;
         ByteSink sink(c, mi);
         g_sink = &sink;
+        g_inputs.open(c, input_room(memory_need(c)), policy);
         std::atomic<std::uint64_t> bad_s{ 0 }, bad_d{ 0 }, bad_w{ 0 }, checked{ 0 }, compared{ 0 };
         // c's values from its full file
         std::array<std::vector<std::uint16_t>, 2> full;
         for (int s = 0; s < ns; ++s) {
                 std::vector<std::uint16_t>& f = full[std::size_t(s)];
-                if (!decode_sub_table(probe_table(c, 2, s), size, f, &why)) { std::cerr << probe_name(c) << " full: " << why << std::endl; return false; }
+                if (!read_full_file(c, s, f, policy)) { std::cerr << probe_name(c) << " full: a damaged block" << std::endl; return false; }
                 if (char const* e = std::getenv("EGDB_TBVER_FAULT"); e && s == 0) {
                         bool const at_capture = std::getenv("EGDB_TBVER_FAULT_CAPTURE") && *std::getenv("EGDB_TBVER_FAULT_CAPTURE") == '1';
                         for (std::uint64_t k = 0; k < size; ++k) {
@@ -2886,13 +2921,10 @@ bool write_full(std::string const& dir, Material c, ExecutionPolicy const& polic
         std::array<FlatTable, 2> val;
         if (!final_values(dir, c, policy, val)) return false;
         g_frozen = true;
-        SubTables st;
-        write_log_head();
         auto const depths = [&](int s, std::uint64_t lo, std::span<std::uint16_t> out) { for (std::uint16_t& d : out) d = std::uint16_t(val[std::size_t(s)].at(lo++)); };
-        std::array<DepthCounts, 2> counts;
-        for (int s = 0; s < sides(c); ++s) counts[std::size_t(s)] = depth_counts(c, s, depths, policy);
-        full_sub_tables(c, depths, counts, st);
-        std::uint64_t const bytes = write_files(dir, c, st).bytes[0];
+        int longest = 0;
+        for (int s = 0; s < sides(c); ++s) longest = std::max(longest, val[std::size_t(s)].v16.empty() ? 0 : int(std::ranges::max(val[std::size_t(s)].v16)) - 1);
+        std::uint64_t const bytes = write_full_file(dir, c, depths, longest, policy);
         g_frozen = false;
         std::cout << "full " << probe_name(c) << ": " << thousands(bytes) << " bytes (.dtm " << thousands(std::filesystem::file_size(probe_path(dir, c, "dtm")))
                   << "), " << duration(seconds_since(t0)) << std::endl;
