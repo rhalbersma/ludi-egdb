@@ -320,7 +320,6 @@ class ByteSink final : public DepthSink<std::uint16_t>
         std::size_t size_ = 0;
         std::atomic<bool> beyond_{ false };
         bool one_ = false;                                      // a one-sided material: the White-to-move side only
-        bool twin_ = false;                                     // the current group's Black-to-move values: its twin's
 
         static std::uint8_t* plane(AnonymousMemory& m, std::size_t n, AnonymousOptions opt)
         {
@@ -350,7 +349,7 @@ public:
                         extra_[side] = plane(extra_mem_[side], size_, { .noreserve = true });     // rarely touched: no swap reserved for it
                 }
         }
-        void begin_group(std::size_t, Group const& g) override { twin_ = g.twin >= 0; }
+        void begin_group(std::size_t, Group const&) override {}
         void end_group() override {}
         // the planes as the engine's byte cells, when a cell's index is its slot: the whole material one group (all, or
         // a listed group of the one configuration of a material without men: dtz, whose man moves are exits, and the
@@ -375,12 +374,13 @@ public:
         }
         void put(int side, std::uint64_t, Pos const& p, std::uint16_t v) override
         {
-                if (!(one_ && side == 1)) put_slot(side, mi_.index(p), v);
-                else if (twin_) put_slot(0, mi_.index(mirror(p)), v);   // its twin's White-to-move value (pair_twins)
+                put_slot(one_ ? 0 : side, mi_.index(one_ && side == 1 ? mirror(p) : p), v);
         }
         void put_block(int side, Group const& g, std::uint64_t lo, std::span<std::uint16_t const> values) override
         {
-                if ((one_ && side == 1) || g.dual(side)) return DepthSink::put_block(side, g, lo, values);
+                if (one_ && side == 1 && g.twin < 0) return;            // the group's own White-to-move values again, mirrored; else its twin's (pair_twins)
+                if (one_ && side == 1) return DepthSink::put_block(side, g, lo, values);
+                if (g.dual(side)) return DepthSink::put_block(side, g, lo, values);
                 g.for_each_run(lo, lo + values.size(), [&](std::uint64_t q, std::uint64_t slot, std::uint64_t n) {
                         for (std::uint64_t j = 0; j < n; ++j)
                                 if (std::uint16_t const v = values[q - lo + j]; v != 0) put_slot(side, slot + j, v);
@@ -890,7 +890,7 @@ struct Mode {
 }
 eng::Mode g_eng;                                                // the engine's mode, from the command line
 template<class Cells, class ExecutionPolicy>
-void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPolicy const& policy, eng::Mode const M)
+void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPolicy const& policy, eng::Mode const M, bool alone)
 {
         using rtb::Dir;
         using rtb::wins_written;
@@ -1015,8 +1015,8 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         // beyond the deepest value, only close the solve (plies N/A)
         // the pass log and the engine's summary line of a group of at least 2^16 positions: the small groups of the fine
         // granularities (118,587 one-position groups in 06-03-03-03-03 by configuration) would spend most of their time on
-        // their lines (19 a group); the material's own lines sum them up
-        bool const logged = P >= (std::uint64_t(1) << 16);
+        // their lines (19 a group); the material's own lines sum them up. Neither do groups solved side by side
+        bool const logged = alone && P >= (std::uint64_t(1) << 16);
         rtb::PassLog plog(n_tables, logged);
         // pass 0, table by table (its blocks are the blocks of the sweeps, for the snapshot)
         auto const t0 = std::chrono::steady_clock::now();
@@ -1082,7 +1082,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 });
                 plog.pass0(t.stm, P, p0_loss, p0_win, p0_draw, seconds_since(tp));
         }
-        g_stats.pass0 += seconds_since(t0);
+        std::atomic_ref(g_stats.pass0).fetch_add(seconds_since(t0), std::memory_order_relaxed);
         auto const t1 = std::chrono::steady_clock::now();
 
         // rtbgen's check_loss: every move inside to an opened win. Ordered: the depth from the slowest of them and of the
@@ -1343,7 +1343,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         if (!lent[0]) sink.put_block(t.stm, g, lo, std::span(values).first(hi - lo));
                 });
         if (left.load() != 0) { std::cerr << "engine: " << left.load() << " positions left undecided or without a value" << std::endl; std::abort(); }
-        g_stats.rounds += seconds_since(t1);
+        std::atomic_ref(g_stats.rounds).fetch_add(seconds_since(t1), std::memory_order_relaxed);
         if (logged)
                 std::cout << "engine steps (" << Cells::bits << " bits, " << (n_tables == 1 ? "one table" : "two tables") << ", table " << thousands(store.bytes()) << " bytes): sweeps " << duration(t_sweeps) << " (" << ply << " sweeps, "
                           << forward_sweeps << " forward, " << snaps.size() << " reductions " << duration(t_reduce) << "), output " << duration(seconds_since(t3))
@@ -1351,11 +1351,11 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
 }
 
 template<class ExecutionPolicy>
-void solve_group(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPolicy const& policy)
+void solve_group(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPolicy const& policy, bool alone = true)
 {
-        if (g_eng.bits == 3) solve_group_engine<eng::Bits3>(g, sink, policy, g_eng);
-        else if (g_eng.bits == 4) solve_group_engine<eng::Nibbles>(g, sink, policy, g_eng);
-        else solve_group_engine<eng::Bytes>(g, sink, policy, g_eng);
+        if (g_eng.bits == 3) solve_group_engine<eng::Bits3>(g, sink, policy, g_eng, alone);
+        else if (g_eng.bits == 4) solve_group_engine<eng::Nibbles>(g, sink, policy, g_eng, alone);
+        else solve_group_engine<eng::Bytes>(g, sink, policy, g_eng, alone);
 }
 
 
@@ -1571,7 +1571,10 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         g_frozen = true;
         // the inputs in memory while the engine runs, in the room that writing the files will need
         auto const ti = std::chrono::steady_clock::now();
-        g_inputs.open(c, memory_need(c).spare, policy);
+        std::uint64_t const spare = memory_need(c).spare, tables = 2 * (groups.empty() ? 0 : std::ranges::max(groups, {}, &Group::P).P),
+                            side_by_side = std::uint64_t(g_threads - 1) * tables;     // the engine's tables of a group per thread
+        bool const room = side_by_side <= spare;
+        g_inputs.open(c, room ? spare - side_by_side : spare, policy);
         double const t_inputs = seconds_since(ti);
         std::unique_ptr<DepthSink<std::uint16_t>> sink;
         if (g_group_files) {
@@ -1586,22 +1589,37 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         auto const t0 = std::chrono::steady_clock::now();
         std::uint64_t positions = 0;
         if (one_sided(c)) pair_twins(groups);
-        std::size_t solved = 0;
-        for (std::size_t k = 0; k < groups.size(); ++k) {
-                if (solved_with_twin(groups[k], k)) {           // its values came with its twin's
+        auto const solve = [&](std::size_t k, auto const& how, bool alone) {
+                Group& g = groups[k];
+                g.load();                                       // its list of configurations, if it has one
+                sink->begin_group(k, g);
+                solve_group(g, *sink, how, alone);
+                sink->end_group();
+                if (!sink->keeps_groups()) g.release();
+        };
+        for (Group const& g : groups) positions += std::uint64_t(sides(c)) * g.P;
+        std::vector<std::size_t> todo;                          // the groups to solve: the others' values come with their twins'
+        for (std::size_t k = 0; k < groups.size(); ++k) if (!solved_with_twin(groups[k], k)) todo.push_back(k);
+        std::size_t const solved = todo.size();
+        if (sink->keeps_groups())                               // in group order, the twins too
+                for (std::size_t k = 0; k < groups.size(); ++k) {
+                        if (!solved_with_twin(groups[k], k)) { solve(k, policy, true); continue; }
                         groups[k].load();
                         sink->twin_group(k, groups[k]);
-                        positions += std::uint64_t(sides(c)) * groups[k].P;
-                        if (!sink->keeps_groups()) groups[k].release();
-                        continue;
                 }
-                ++solved;
-                groups[k].load();                               // its list of configurations, if it has one
-                sink->begin_group(k, groups[k]);
-                solve_group(groups[k], *sink, policy);
-                sink->end_group();
-                positions += std::uint64_t(sides(c)) * groups[k].P;
-                if (!sink->keeps_groups()) groups[k].release();
+        else {
+                // A man move lowers the total tempo by a row, so the groups of one total do not lead into each other: they are
+                // solved side by side, each on one thread, or else in turn, each on all threads (when they are too few to
+                // keep the threads busy and large enough to be split, or their tables together too large)
+                auto const total = [&](std::size_t k) { return groups[k].distance; };
+                std::ranges::stable_sort(todo, {}, total);
+                for (auto const wave : todo | std::views::chunk_by([&](std::size_t a, std::size_t b) { return total(a) == total(b); })) {
+                        std::uint64_t const threads = std::uint64_t(g_threads);
+                        bool const many = wave.size() >= 4 * threads || groups[wave.front()].P < threads * block_size;
+                        if (is_parallel_policy<ExecutionPolicy> && room && many && wave.size() > 1)
+                                std::for_each(policy, wave.begin(), wave.end(), [&](std::size_t k) { solve(k, std::execution::seq, false); });
+                        else for (std::size_t const k : wave) solve(k, policy, true);
+                }
         }
         g_inputs.close();
         double const t_solve = t_inputs + seconds_since(t0);
