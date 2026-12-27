@@ -91,6 +91,7 @@
 #undef main
 
 #include "../src/materials_6x6.hpp"
+#include "../src/ludi_moves.hpp"
 
 #include "../src/positional_file.hpp"
 
@@ -1625,17 +1626,18 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 retro(w, [&](std::uint64_t u) { set_win_value(into, u, v); });
         };
         // an exit's value for the side moving: unordered as wdl only (win, draw or loss in 1)
-        auto const exit_value = [&](Pos const& p, MoveRef const& m) -> std::uint16_t {
-                if (ord) return move_value(p, to_move(p, m));
-                std::uint8_t const r = next_wdl(p, to_move(p, m));
+        auto const exit_value = [&](Pos const& p, Move const& mv) -> std::uint16_t {
+                if (ord) return move_value(p, mv);
+                std::uint8_t const r = next_wdl(p, mv);
                 return r == WDL_LOSS ? win(1) : r == WDL_DRAW ? std::uint16_t(0) : loss(1);
         };
+        static bool const old_pass0 = std::getenv("EGDB_PASS0_OLD") != nullptr;
         auto const exits_value = [&](Pos const& p) -> std::uint16_t {
                 int wn = INF, l = 0;
                 bool drawn = false;
                 for_each_move(pad_pos(p), [&](MoveRef const& m) {
                         if (inside_ref(m)) return true;
-                        std::uint16_t const x = exit_value(p, m);
+                        std::uint16_t const x = exit_value(p, to_move(p, m));
                         if (is_win(x)) wn = std::min(wn, plies(x));
                         else if (is_loss(x)) l = std::max(l, plies(x));
                         else drawn = true;
@@ -1675,15 +1677,24 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 Pos const p = t.at(id);
                                 bool any = false, in = false, drawn = false;
                                 int wn = INF, l = 0;
-                                for_each_move(pad_pos(p), [&](MoveRef const& m) {
+                                if (old_pass0) for_each_move(pad_pos(p), [&](MoveRef const& m) {
                                         any = true;
                                         if (inside_ref(m)) { in = true; return true; }
-                                        std::uint16_t const x = exit_value(p, m);
+                                        std::uint16_t const x = exit_value(p, to_move(p, m));
                                         if (is_win(x)) wn = std::min(wn, plies(x));
                                         else if (is_loss(x)) l = std::max(l, plies(x));
                                         else drawn = true;
                                         return true;
                                 });
+                                else {
+                                        ludi_moves::Kinds const k = ludi_moves::for_each_exit(p, men_inside(), [&](Move const& mv) {
+                                                std::uint16_t const x = exit_value(p, mv);
+                                                if (is_win(x)) wn = std::min(wn, plies(x));
+                                                else if (is_loss(x)) l = std::max(l, plies(x));
+                                                else drawn = true;
+                                        });
+                                        any = k.any; in = k.in;
+                                }
                                 if (!any) {                                     // no move: the objective's end of the game
                                         if (GIVEAWAY) { cells.put(id, win_code(0)); ++n_win; ++wins_at[0]; }
                                         else { cells.put(id, loss_code(0)); ++n_loss; }
