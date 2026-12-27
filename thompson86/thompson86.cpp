@@ -80,6 +80,7 @@
 #undef main
 
 #include "../src/materials_6x6.hpp"
+#include "../src/old_group_moves.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -621,7 +622,7 @@ int main(int argc, char* argv[])
                 return 0;
         }
         if ((a.size() == 2 || a.size() == 3) && a[0] == "bench") {   // what the rules cost per position
-                run_bench(std::stoi(a[1]), a.size() == 3 ? std::stoi(a[2]) : 2000);
+                run_bench(std::stoi(a[1]), a.size() == 3 ? std::stoi(a[2]) : 2000, [](Pos const& p) { return moves(p); });
                 return 0;
         }
         if ((a.size() == 4 || a.size() == 5) && a[0] == "plan" && parse_metric(a[2]) && (a[3] == "86" || a[3] == "96")) {

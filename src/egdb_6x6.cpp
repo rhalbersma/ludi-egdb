@@ -70,7 +70,7 @@
 // FEN: W:W17,K16:B2,K15 (side to move, white pieces, black pieces; K = king).
 // Values: "W<n>" win in n plies, "L<n>" loss in n plies, "D" draw (for the side to move).
 
-#include "board.hpp"
+#include "old_moves.hpp"
 #include <algorithm>
 #include <array>
 #include <barrier>

@@ -18,9 +18,21 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 #include <utility>
+#include <vector>
+
+// The game: any of Ludi-dctl's variants by its name, for its rules and its goal. The board is the one of board.hpp.
+#ifndef EGDB_VARIANT
+#define EGDB_VARIANT international
+#endif
+#define EGDB_TEXT_OF(x) #x
+#define EGDB_TEXT(x) EGDB_TEXT_OF(x)
 
 namespace ludi_moves {
+
+inline constexpr auto GAME = ludi::dctl::variants::EGDB_VARIANT;
+inline constexpr std::string_view GAME_NAME = EGDB_TEXT(EGDB_VARIANT);
 
 inline constexpr auto V = [] {
         auto region = ludi::geom::region(ludi::geom::rect(BOARD_W, BOARD_H));
@@ -30,7 +42,7 @@ inline constexpr auto V = [] {
                         region = region - ludi::geom::rect(ludi::geom::point{ c, BOARD_H - 1 - r }, ludi::geom::vector{ 1, 1 });
                 }
         auto const board = ludi::dctl::board{ .region = region, .played = GRID.parity ? ludi::geom::played::even : ludi::geom::played::odd };
-        return ludi::dctl::variant{ .rules = CHECKERS ? ludi::dctl::rules::checkers : ludi::dctl::rules::international, .board = board };
+        return ludi::dctl::variant{ .rules = GAME.rules, .board = board, .goals = GAME.goals };
 }();
 
 using State = ludi::dctl::basic_state<V>;
@@ -104,6 +116,25 @@ template<class Action>
         return mv;
 }
 
+// Whether f(Move const&) holds for every legal move, up to the first one it fails for.
+template<class F>
+bool for_each_move(Pos const& p, F&& f)
+{
+        State const s = to_state(p);
+        auto const visit = [&](auto const& a) { return f(to_move(p, a)); };
+        if (!Captures::empty(s)) return Captures::all_of(s, visit);
+        return Promotions::all_of(s, visit) && ManMoves::all_of(s, visit) && KingMoves::all_of(s, visit);
+}
+
+inline std::vector<Move> moves(Pos const& p)
+{
+        std::vector<Move> out;
+        for_each_move(p, [&](Move const& mv) { out.push_back(mv); return true; });
+        return out;
+}
+
+inline bool has_capture(Pos const& p) { return !Captures::empty(to_state(p)); }
+
 // The moves of a position that leave a group, by f(Move const&), and what kinds of moves it has.
 struct Kinds {
         bool any;                       // a move at all
@@ -115,11 +146,11 @@ template<class F>
 {
         State const s = to_state(p);
         auto const visit = [&](auto const& a) { f(to_move(p, a)); return true; };
-        if (!Captures::empty(s)) { Captures::all_of(s, visit); return { true, false }; }        // compulsory, and every one leaves the group
+        if (!Captures::empty(s)) { static_cast<void>(Captures::all_of(s, visit)); return { true, false }; }        // compulsory, and every one leaves the group
         Kinds k{ false, !KingMoves::empty(s) };
-        Promotions::all_of(s, [&](auto const& a) { k.any = true; return visit(a); });
+        static_cast<void>(Promotions::all_of(s, [&](auto const& a) { k.any = true; return visit(a); }));
         if (men_inside) k.in = k.in || !ManMoves::empty(s);
-        else ManMoves::all_of(s, [&](auto const& a) { k.any = true; return visit(a); });
+        else static_cast<void>(ManMoves::all_of(s, [&](auto const& a) { k.any = true; return visit(a); }));
         k.any = k.any || k.in;
         return k;
 }
@@ -151,8 +182,8 @@ void for_each_quiet_exit(Pos const& p, bool men_inside, F&& f)
 {
         State const s = to_state(p);
         auto const visit = [&](auto const& a) { f(to_move(p, a)); return true; };
-        Promotions::all_of(s, visit);
-        if (!men_inside) ManMoves::all_of(s, visit);
+        static_cast<void>(Promotions::all_of(s, visit));
+        if (!men_inside) static_cast<void>(ManMoves::all_of(s, visit));
 }
 
 // The index of every position from which a king move, or a man move if those stay inside, leads to q at index gq. That
@@ -162,7 +193,7 @@ template<class F>
 {
         int const mover = 1 - q.stm;
         KingMoveIndex const king_index(g, q, gq, mover, mover);
-        Predecessors::all_of(to_state(q), [&](auto const& a) {
+        static_cast<void>(Predecessors::all_of(to_state(q), [&](auto const& a) {
                 if (a.is_with_king()) f(king_index(change(a)));
                 else if (men_inside) {
                         Pos p = q;
@@ -171,7 +202,7 @@ template<class F>
                         f(g.index(p));
                 }
                 return true;
-        });
+        }));
 }
 
 } // namespace ludi_moves

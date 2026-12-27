@@ -4,7 +4,7 @@
 //          http://www.boost.org/LICENSE_1_0.txt)
 
 // Per-material building blocks for 6x6 international draughts (or the board and rules egdb_6x6.cpp was built for:
-// EGDB_WIDTH, EGDB_HEIGHT, EGDB_6X6_CHECKERS; the numbers in the comments are those of 6x6), shared by thompson86/thompson86.cpp and
+// EGDB_WIDTH, EGDB_HEIGHT; the numbers in the comments are those of 6x6), shared by thompson86/thompson86.cpp and
 // tbgen/tbgen.cpp: the metrics (dtm, dtc, dtz) and the moves that end their count, the materials (named
 // wp-bp-wm-bm) and their index (a product of four colex ranks), bit planes, groups of egdb_6x6 slices solved together
 // and their unmoves, and the list of materials. Included after src/egdb_6x6.cpp (with its main renamed), whose
@@ -562,58 +562,6 @@ std::map<std::pair<int, int>, std::uint64_t> tempo_counts(Material c)
         return out;
 }
 
-// the positions of the group from which a move inside the group leads to q (at local index gq), by their local index:
-// king unmoves from the ray attacks on padded bitboards (a king on t came from a square it reaches over empty squares;
-// one square with short kings: English checkers, egdb_6x6's LONG_KINGS), their indices by the index update; and in a
-// wave man unmoves (men move one square forward in both games), by the full index. Captures and promotions leave the
-// group, so their rules never enter here
-template<class F>
-void for_each_inside_predecessor(Group const& g, Pos const& q, std::uint64_t gq, F&& f)
-{
-        int const mover = 1 - q.stm;
-        pboard const empty = PLAYABLE - to_pad(q.occ());
-        for (auto const t : q.k[mover]) {
-                int const tp = PAD_OF[t];
-                for (int d = 0; d < 4; ++d) {
-                        pboard reach;
-                        if constexpr (LONG_KINGS) { int b; reach = king_reach(tp, d, empty, b); }
-                        else {
-                                int const fr = tp + STEP[d];
-                                if (fr >= 0 && fr < PAD_SIZE && empty.contains(std::size_t(fr))) reach.insert(std::size_t(fr));
-                        }
-                        for (auto const fr : reach) f(g.king_moved_to(q, gq, mover, int(t), DENSE_OF[fr], mover));
-                }
-        }
-        if (!men_inside()) return;
-        for (auto const t : q.m[mover])
-                for (int d = mover == 0 ? 2 : 0; d < (mover == 0 ? 4 : 2); ++d) {     // a man came from behind
-                        auto const& ray = rays[std::size_t(t)][std::size_t(d)];
-                        if (ray.empty() || q.occ().contains(std::size_t(ray[0]))) continue;
-                        Pos pr = q;
-                        pr.m[mover].erase(t);
-                        pr.m[mover].insert(std::size_t(ray[0]));
-                        pr.stm = mover;
-                        f(g.index(pr));
-                }
-}
-
-template<class F>
-void for_each_inside_predecessor(Group const& g, Pos const& q, F&& f) { for_each_inside_predecessor(g, q, g.index(q), f); }
-
-// the moves inside the group, their successors by local index: a king move by the index update, a man move (inside only
-// in a wave) by the full index
-bool inside_ref(MoveRef const& m)
-{
-        if (m.capture() || m.promotes) return false;
-        return m.king || men_inside();
-}
-
-std::uint64_t successor_index(Group const& g, Pos const& p, std::uint64_t gp, MoveRef const& m)
-{
-        if (m.king) return g.king_moved_to(p, gp, p.stm, m.from_sq(), m.to_sq(), 1 - p.stm);
-        return g.index(apply(p, m));
-}
-
 // ---------------------------------------------------------------- the groups of a material, in dependency order
 
 // in dependency order: a man move lowers its colour's tempo (and the total), so smaller totals come first; one group per
@@ -998,7 +946,9 @@ inline void print_stats(Material c, std::uint64_t positions, std::size_t groups,
 // move generation, the moves per position, and the share of captures and promotions among them; the last line is the
 // average over all materials weighted by their positions. egdb_layout.py turns the weighted time into a cost per
 // position with a ratio fixed by the measured 6x6 builds (--calibration).
-inline void run_bench(int n, int samples)
+// moves: the generator, from a position to a range of its moves
+template<class Moves>
+void run_bench(int n, int samples, Moves const& moves)
 {
         Granularity const keep = g_granularity;
         g_granularity = Granularity::material;                  // one group per material: uniform indices
@@ -1027,7 +977,7 @@ inline void run_bench(int n, int samples)
                 int const reps = std::max(1, 200000 / std::max(k, 1));
                 auto const t0 = std::chrono::steady_clock::now();
                 for (int r = 0; r < reps; ++r)
-                        for (Pos const& p : sample) sink += moves(p).n;
+                        for (Pos const& p : sample) sink += moves(p).size();
                 double const us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count()
                                 / double(reps) / double(k);
                 if (sink == 42) std::cout << "";                // keep the timed loop

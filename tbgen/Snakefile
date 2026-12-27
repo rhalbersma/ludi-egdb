@@ -56,7 +56,6 @@
 #
 # usage (from the root of the repo; pieces=6v6: at most 6 pieces a side, pieces=12: every material of up to 12 pieces):
 #   snakemake -s tbgen/Snakefile --cores 10 --keep-going --config engine=build/international-6x6-tbgen dir=data/international/6x6 pieces=6v6
-# The generic engine is the default; rounds=cell8|scan|frontier|rtb name an older loop.
 # policy=share (default): memory first, then cores. Every job claims its memory need; Snakemake runs as many side by
 # side as the budget and --cores allow. A job that claims the fraction f of the budget can have at most 1 / f jobs
 # of its size beside it, so it gets f of the cores as threads inside the job (at least 1): small materials run one per
@@ -92,7 +91,6 @@ if str(config.get('metric', 'dtm')) != 'dtm':
     raise ValueError(f"metric={config['metric']}: the probe files of layout A hold dtm only for now")
 D = BASE
 POLICY = config.get('policy', 'share')  # share: threads by the share of the memory budget (see sched)
-ROUNDS = config.get('rounds', '')       # '' : the generic engine; cell8, scan, frontier, rtb: an older loop
 BITS = str(config.get('bits', ''))      # the engine's cell: 8 (default; dtm needs it)
 ENGINE_OPTS = f'bits={BITS}' if BITS else ''
 SINK = config.get('sink', 'auto')          # the depth sink: auto (by the claim), groups (group files), bytes (8-bit, RAM), array (16-bit, RAM)
@@ -201,8 +199,8 @@ MEM = memory_budget_mb(workflow, config)
 # fits, the finest, and check_budget reports it
 PLAN_DIR = config.get('plan_dir')     # a database project's configure step: configure-<granularity>.tsv there
 def _plan(g):
-    _f = os.path.join(PLAN_DIR, f'configure-{g}.tsv') if PLAN_DIR and not ENGINE_OPTS and not ROUNDS else None
-    _cmd = ['cat', _f] if _f and os.path.exists(_f) else [ENGINE, 'configure', PIECES, METRIC, g] + ENGINE_OPTS.split() + (['old'] if ROUNDS else [])
+    _f = os.path.join(PLAN_DIR, f'configure-{g}.tsv') if PLAN_DIR and not ENGINE_OPTS else None
+    _cmd = ['cat', _f] if _f and os.path.exists(_f) else [ENGINE, 'configure', PIECES, METRIC, g] + ENGINE_OPTS.split()
     return {k: v for k, v in load_plan(_cmd).items() if k in {name(m) for m in MATERIALS}}
 
 if GRANULARITY == 'auto':
@@ -320,7 +318,7 @@ for _m in MATERIALS:
         priority: PRIO[_n]
         threads: sched(_n)[0]
         params: m=args(_n), policy=sched(_n)[1], gran=GRAN[_n]
-        shell: logged('{ENGINE} build {D} {params.m} dtm {params.policy} {ROUNDS} {ENGINE_OPTS} {SINK} {STATS} {params.gran} mem={resources.mem_mb}')
+        shell: logged('{ENGINE} build {D} {params.m} dtm {params.policy} {ENGINE_OPTS} {SINK} {STATS} {params.gran} mem={resources.mem_mb}')
     if VER:
         rule:
             name: f'ver_{_n}'
