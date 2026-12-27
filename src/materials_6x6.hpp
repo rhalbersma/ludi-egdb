@@ -251,13 +251,57 @@ struct MatIndex {
                 p.k[0] = unrank_in(ki % nkd2, c.wk, free - p.k[1]);
         }
 
+        // the men of configuration mi (a men index)
+        void place_men(std::uint64_t mi, Pos& p) const
+        {
+                std::uint64_t const rw = std::uint64_t(std::ranges::upper_bound(off, mi) - off.begin()) - 1;
+                p.m[0] = unrank_in(rw, c.wm, DOM_WM);
+                p.m[1] = unrank_in(off[rw + 1] - 1 - mi, c.bm, DOM_BM - p.m[0]);     // (men_index: counted down)
+        }
+
+        // f(ki) for the king placements ki in [lo, hi) of p's men, in order, with p's kings on their squares. White's kings
+        // are placed once per nk2 placements of Black's
+        template<class F>
+        void for_each_king_placement(Pos& p, std::uint64_t lo, std::uint64_t hi, F const& f) const
+        {
+                bitboard const free = FULL - p.m[0] - p.m[1];
+                for (std::uint64_t ki = lo; ki < hi;) {
+                        std::uint64_t const white = ki / nk2, first = white * nk2, last = std::min(hi, first + nk2);
+                        p.k[0] = unrank_in(white, c.wk, free);
+                        bitboard const left = free - p.k[0];
+                        for (; ki < last; ++ki) {
+                                p.k[1] = unrank_in(ki - first, c.bk, left);
+                                f(ki);
+                        }
+                }
+        }
+
+        // f(i, p) for the positions p of the indices i in [lo, hi), in order, with side stm to move; men(u) is the men index
+        // of the u-th configuration
+        template<class Men, class F>
+        void for_each_position(std::uint64_t lo, std::uint64_t hi, int stm, Men const& men, F const& f) const
+        {
+                Pos p;
+                p.stm = stm;
+                for (std::uint64_t i = lo, K = kings(); i < hi;) {
+                        std::uint64_t const u = i / K, first = u * K, last = std::min(hi, first + K);
+                        place_men(men(u), p);
+                        for_each_king_placement(p, i - first, last - first, [&](std::uint64_t ki) { f(first + ki, std::as_const(p)); });
+                        i = last;
+                }
+        }
+        template<class F>
+        void for_each_position(std::uint64_t lo, std::uint64_t hi, int stm, F const& f) const
+        {
+                if (dual_side(stm)) for (std::uint64_t i = lo; i < hi; ++i) { Pos p; pos(i, stm, p); f(i, std::as_const(p)); }
+                else for_each_position(lo, hi, stm, std::identity(), f);
+        }
+
         // the position of configuration mi (a men index) and king placement ki
         void place(std::uint64_t mi, std::uint64_t ki, int stm, Pos& p) const
         {
-                std::uint64_t const rw = std::uint64_t(std::ranges::upper_bound(off, mi) - off.begin()) - 1;
                 p.stm = stm;
-                p.m[0] = unrank_in(rw, c.wm, DOM_WM);
-                p.m[1] = unrank_in(off[rw + 1] - 1 - mi, c.bm, DOM_BM - p.m[0]);     // (men_index: counted down)
+                place_men(mi, p);
                 bitboard const free = FULL - p.m[0] - p.m[1];
                 p.k[0] = unrank_in(ki / nk2, c.wk, free);
                 p.k[1] = unrank_in(ki % nk2, c.bk, free - p.k[0]);
@@ -424,6 +468,27 @@ struct Group {
                 if (dual(stm)) mi->place_dual(g / K, g % K, stm, p);
                 else mi->place(all ? g / K : men[g / K], g % K, stm, p);
                 return p;
+        }
+
+        // f(q, p) for the positions p of the local indices q in [lo, hi), in order
+        template<class F>
+        void for_each_position(std::uint64_t lo, std::uint64_t hi, int stm, F const& f) const
+        {
+                if (all) mi->for_each_position(lo, hi, stm, f);
+                else mi->for_each_position(lo, hi, stm, [&](std::uint64_t u) { return men[u]; }, f);
+        }
+
+        // f(q, slot, n) for the runs of n consecutive slots of the material that hold the local indices q, q + 1, ... of
+        // [lo, hi) (not for the dual order)
+        template<class F>
+        void for_each_run(std::uint64_t lo, std::uint64_t hi, F const& f) const
+        {
+                if (all) { f(lo, lo, hi - lo); return; }
+                for (std::uint64_t q = lo; q < hi;) {
+                        std::uint64_t const u = q / K, first = u * K, last = std::min(hi, first + K);
+                        f(q, men[u] * K + (q - first), last - q);
+                        q = last;
+                }
         }
 
         // the local index of p with one of mover's kings moved from a to b (dense squares), numbered for side `to`
@@ -701,6 +766,13 @@ public:
         virtual bool keeps_groups() const { return false; }         // reads finished groups by their lists (keep them loaded)
         virtual void begin_group(std::size_t k, Group const& g) = 0;
         virtual void put(int side, std::uint64_t local, Pos const& p, V value) = 0;      // local: index in the group
+        // the values of the local indices lo, lo + 1, ... of group g, side to move `side`
+        virtual void put_block(int side, Group const& g, std::uint64_t lo, std::span<V const> values)
+        {
+                g.for_each_position(lo, lo + values.size(), side, [&](std::uint64_t q, Pos const& p) {
+                        if (values[q - lo] != 0) put(side, q, p, values[q - lo]);
+                });
+        }
         virtual void end_group() = 0;
         // group k is solved with its twin (pair_twins): its values are the twin's, mirrored. The array and bytes sinks
         // hold them already (put them at the mirrored slots); a sink in group order appends them now
@@ -881,6 +953,7 @@ struct MemoryNeed {
         // index); only the group being solved holds its list, except with the group sink, which reads the finished
         // groups through their lists
         std::uint64_t meta(bool group_sink) const { return 128 * groups + 8 * (group_sink ? listed : max_listed); }
+        std::uint64_t spare = 0;                                 // what writing the files needs more than the engine
         std::uint64_t rung0 = 0, rung1 = 0;                                             // bytes
 };
 
