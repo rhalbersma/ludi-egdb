@@ -738,11 +738,6 @@ struct Bytes {
                 bool same_cells(View const& o) const { return s.data() == o.s.data(); }
                 template<class F> void scan(std::uint64_t lo, std::uint64_t hi, std::array<std::uint8_t, 8> const& codes, std::uint8_t cu, std::uint8_t cc, std::uint64_t& und, F&& handle) const
                 {
-                        constexpr std::uint64_t ones = 0x0101010101010101ull, low7 = 0x7f7f7f7f7f7f7f7full;
-                        auto const zero = [](std::uint64_t x) { return ~(((x & low7) + low7) | x | low7); };
-                        std::uint64_t pat[8];
-                        for (std::size_t k = 0; k < 8; ++k) pat[k] = ones * codes[k];
-                        std::uint64_t const pu = ones * cu, pc = ones * cc;
                         std::uint8_t const* const cells = s.data();
                         auto const one = [&](std::uint64_t q) {
                                 std::uint8_t const c = cells[q];
@@ -750,14 +745,21 @@ struct Bytes {
                                 for (std::uint8_t k : codes) if (c == k) { handle(q); return; }
                         };
                         std::uint64_t q = lo;
-                        for (; q < hi && q % 8 != 0; ++q) one(q);
-                        for (; q + 8 <= hi; q += 8) {
-                                std::uint64_t w;
-                                std::memcpy(&w, cells + q, 8);
-                                und += std::uint64_t(std::popcount(zero(w ^ pu) | zero(w ^ pc)));
-                                std::uint64_t m = 0;
-                                for (std::size_t k = 0; k < 8; ++k) m |= zero(w ^ pat[k]);
-                                for (; m != 0; m &= m - 1) handle(q + std::uint64_t(std::countr_zero(m)) / 8);
+                        // 64 cells at a time: a byte per cell, 1 where it holds one of the codes (hit) or is undecided (open)
+                        constexpr std::size_t n = 64;
+                        for (; q + n <= hi; q += n) {
+                                alignas(n) std::array<std::uint8_t, n> c, hit, open;
+                                std::memcpy(c.data(), cells + q, n);
+                                for (std::size_t j = 0; j < n; ++j) {
+                                        hit[j] = (c[j] == codes[0]) | (c[j] == codes[1]) | (c[j] == codes[2]) | (c[j] == codes[3])
+                                               | (c[j] == codes[4]) | (c[j] == codes[5]) | (c[j] == codes[6]) | (c[j] == codes[7]);
+                                        open[j] = (c[j] == cu) | (c[j] == cc);
+                                }
+                                using Words = std::array<std::uint64_t, n / 8>;
+                                for (std::uint64_t const w : std::bit_cast<Words>(open)) und += std::uint64_t(std::popcount(w));
+                                Words const hits = std::bit_cast<Words>(hit);
+                                for (std::size_t k = 0; k < hits.size(); ++k)
+                                        for (std::uint64_t m = hits[k]; m != 0; m &= m - 1) handle(q + 8 * k + std::uint64_t(std::countr_zero(m)) / 8);
                         }
                         for (; q < hi; ++q) one(q);
                 }
