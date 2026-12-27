@@ -85,6 +85,11 @@
 #include "../src/crc32c.hpp"
 #include "../src/durable_file.hpp"
 #define ZSTD_STATIC_LINKING_ONLY
+#include <array>
+#include <ranges>
+#include <span>
+#include <mutex>
+#include <deque>
 #include <zstd.h>
 
 #include "../src/materials_6x6.hpp"
@@ -2298,11 +2303,21 @@ void Inputs::open(Material c, std::uint64_t room, ExecutionPolicy const& policy)
         jobs.erase(std::ranges::unique(jobs, {}, id).begin(), jobs.end());
         std::uint64_t used = 0;
         jobs.erase(std::ranges::find_if(jobs, [&](Job const& j) { return (used += j.size) > room; }), jobs.end());
-        std::for_each(policy, jobs.begin(), jobs.end(), [&](Job& j) {
+        // every page of every sub-table by itself
+        struct Pages { Job const* job; std::uint8_t* out; sl::Decoder const* decode; std::uint32_t first, last; };
+        constexpr std::uint32_t PAGES = 16;
+        std::vector<Pages> work;
+        std::deque<sl::Decoder> decoders;
+        for (Job& j : jobs) {
                 sl::Table const& T = *g_files.at({ j.m, 2 }).side[std::size_t(j.side)];
-                if (T.is_const) { j.bytes.assign(j.size, std::uint8_t(T.const_value)); return; }
-                std::string why;
-                if (!sl::decode_all(T, j.bytes, &why) || j.bytes.size() != j.size) { std::cerr << probe_name(j.m) << " full: " << why << std::endl; std::exit(1); }
+                j.bytes.assign(j.size, T.is_const ? std::uint8_t(T.const_value) : std::uint8_t(0));
+                if (T.is_const) continue;
+                decoders.emplace_back(T);
+                for (std::uint32_t b = 0; b < T.num_pages; b += PAGES) work.push_back({ &j, j.bytes.data(), &decoders.back(), b, std::min(b + PAGES, std::uint32_t(T.num_pages)) });
+        }
+        std::for_each(policy, work.begin(), work.end(), [](Pages const& w) {
+                for (std::uint32_t b = w.first; b < w.last; ++b)
+                        if (std::string why; !w.decode->page(b, w.out + w.decode->begin(b), &why)) { std::cerr << probe_name(w.job->m) << " full: " << why << std::endl; std::exit(1); }
         });
         for (Job& j : jobs) {
                 table_[key(j.m)].bytes[std::size_t(j.side)] = table_[key(mirror_of(j.m))].bytes[std::size_t(j.side)] = j.bytes.data();

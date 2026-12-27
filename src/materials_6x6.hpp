@@ -12,6 +12,9 @@
 
 #pragma once
 
+#include <utility>
+#include <span>
+#include <functional>
 #include <algorithm>
 #include <bit>
 #include <chrono>
