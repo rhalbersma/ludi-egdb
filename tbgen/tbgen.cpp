@@ -48,7 +48,7 @@
 // files; each probe file is written once, sequentially.
 //
 // build: g++-14 -std=c++23 -O2 -march=native -I<ludi-dctl>/include -I<ludi-geom>/include -I<ludi-tree>/include -I<xstd-bits>/include -I<xstd-ints>/include
-//        -I<xstd-misc>/include -I<tabula>/include tbgen/tbgen.cpp -lzstd -ltbb -o international-6x6-tbgen
+//        -I<xstd-misc>/include -DEGDB_WIDTH=6 -DEGDB_HEIGHT=6 tbgen/tbgen.cpp -lzstd -ltbb -o international-6x6-tbgen
 // usage: tbgen build <dir> wp bp wm bm dtm [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [auto|groups|bytes|array] [stats] [material|tempi|configuration] [mem=MB]
 //                                                            gen of one material (the probe files of the materials its
 //                                                            moves lead into must exist): its .dtm and .wdl files; the
@@ -162,7 +162,7 @@ std::string duration(double s)
 //   breakthrough the first side to promote a man wins at once; a side without moves loses. A king never stands on the
 //                  board, so only the materials of men exist, and a promotion is an exit that wins in 1
 enum class Objective { standard, giveaway, breakthrough };
-constexpr bool has_goal(ludi::dctl::goals g) { return ludi::dctl::contains(ludi_moves::GAME.goals, g); }
+constexpr bool has_goal(ludi::dctl::goals g) { return ludi::dctl::contains(GAME.goals, g); }
 static_assert(!has_goal(ludi::dctl::goals::misere) || !has_goal(ludi::dctl::goals::first_king), "a goal the builder does not have");
 constexpr Objective OBJECTIVE = has_goal(ludi::dctl::goals::misere)     ? Objective::giveaway
                               : has_goal(ludi::dctl::goals::first_king) ? Objective::breakthrough
@@ -1750,7 +1750,6 @@ std::string show_value(std::uint16_t v)
 // the objective, as in the stores built before
 std::string_view base_rules()
 {
-        using ludi_moves::GAME_NAME;
         return GAME_NAME == "giveaway" || GAME_NAME == "breakthrough" ? "international" : GAME_NAME == "suicide" || GAME_NAME == "kingscourt" ? "checkers" : GAME_NAME;
 }
 std::string rules_name()

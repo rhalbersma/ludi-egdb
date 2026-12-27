@@ -64,14 +64,13 @@ struct MoveList {
 //   by a bit scan); from each, a depth-first search of the continuations (Turkish strike: captured pieces stay on the
 //   board until the capture is complete and cannot be jumped twice), keeping the longest where the majority rule holds;
 //   moves without capture only when there is no capture: men by one shift per forward direction, kings by the ray attack.
-constexpr tabula::chequer PAD_GRID = PDN_GRID.pad(tabula::pad_right(1));
-constexpr int PW = PAD_GRID.width;
+constexpr int PW = (BOARD_W + 1) | 1;
 static_assert(PW % 2 == 1, "an odd padded width: every diagonal a constant stride");
 constexpr int SL = (PW - 1) / 2, SR = (PW + 1) / 2;
 constexpr int STEP[4] = { -SR, -SL, SL, SR };          // the directions of DR / DC: up-left, up-right, down-left, down-right
 constexpr std::array<int, std::size_t(N)> PAD_OF = [] {       // dense square -> padded square
         std::array<int, std::size_t(N)> a{};
-        for (int s = 0; s < N; ++s) a[std::size_t(s)] = PAD_GRID.index(std::pair{ GEO.col[std::size_t(s)], GEO.row[std::size_t(s)] });
+        for (int s = 0; s < N; ++s) a[std::size_t(s)] = (GEO.col[std::size_t(s)] + GEO.row[std::size_t(s)] * PW) / 2;
         return a;
 }();
 constexpr int PAD_SIZE = PAD_OF[std::size_t(N - 1)] + 1;

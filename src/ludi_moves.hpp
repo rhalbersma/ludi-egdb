@@ -15,35 +15,17 @@
 #include <ludi/geom/point.hpp>
 #include <ludi/geom/rect.hpp>
 #include <ludi/geom/region.hpp>
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <string_view>
 #include <utility>
 #include <vector>
 
-// The game: any of Ludi-dctl's variants by its name, for its rules and its goal. The board is the one of board.hpp.
-#ifndef EGDB_VARIANT
-#define EGDB_VARIANT international
-#endif
-#define EGDB_TEXT_OF(x) #x
-#define EGDB_TEXT(x) EGDB_TEXT_OF(x)
-
 namespace ludi_moves {
 
-inline constexpr auto GAME = ludi::dctl::variants::EGDB_VARIANT;
-inline constexpr std::string_view GAME_NAME = EGDB_TEXT(EGDB_VARIANT);
-
-inline constexpr auto V = [] {
-        auto region = ludi::geom::region(ludi::geom::rect(BOARD_W, BOARD_H));
-        for (int i = 0; i < PDN_SIZE; ++i)                      // the squares removed
-                if (GEO.dense[std::size_t(i)] < 0) {
-                        auto const [c, r] = PDN_GRID.coordinates(i);
-                        region = region - ludi::geom::rect(ludi::geom::point{ c, BOARD_H - 1 - r }, ludi::geom::vector{ 1, 1 });
-                }
-        auto const board = ludi::dctl::board{ .region = region, .played = GRID.parity ? ludi::geom::played::even : ludi::geom::played::odd };
-        return ludi::dctl::variant{ .rules = GAME.rules, .board = board, .goals = GAME.goals };
-}();
+// The game on the board of board.hpp: the moves depend on nothing else of the variant.
+inline constexpr auto V = ludi::dctl::variant{ .rules = GAME.rules, .board = BOARD, .goals = GAME.goals };
 
 using State = ludi::dctl::basic_state<V>;
 using Set = State::set_type;
@@ -56,44 +38,51 @@ using Predecessors = ludi::dctl::basic_predecessor<V>;
 inline constexpr Set SQUARES = ludi::dctl::basic_mask<State::board_type>::squares;
 static_assert(SQUARES.size() == std::size_t(N));
 
-// Ludi-dctl keeps a board in the orientation that takes the fewest bits, which is the reading order of the dense squares
-// or, where a corner is cut off, another one. A run: consecutive dense squares, of one block of 64, that have the same
-// order on Ludi-dctl's board, and their squares there. One run for each block on most boards.
-struct Run {
-        int first;
-        Set squares;
-};
-constexpr auto ludi_square(int sq)
-{
-        return State::board_type::square_type(ludi::geom::point{ GEO.col[std::size_t(sq)], BOARD_H - 1 - GEO.row[std::size_t(sq)] });
-}
-constexpr bool starts_run(int sq) { return sq % 64 == 0 || !(ludi_square(sq - 1) < ludi_square(sq)); }
-inline constexpr std::size_t NUM_RUNS = [] {
-        std::size_t n = 0;
-        for (int sq = 0; sq < N; ++sq) n += starts_run(sq);
-        return n;
+// Ludi-dctl keeps a board in the orientation that takes the fewest bits. If that numbers the squares in the order of the
+// dense ones, row by row from the top, bit_compress and bit_expand convert a board, a block of 64 dense squares at a time.
+// If not (10x12, which it turns by 90 degrees, or 10x10 without j10), a table converts each piece: these databases have few.
+using Square = Set::value_type;
+inline constexpr auto SQUARE_OF = [] {          // dense square -> Ludi-dctl's
+        std::array<Square, std::size_t(N)> a{};
+        for (std::size_t sq = 0; sq < a.size(); ++sq) a[sq] = Square(ludi::geom::point{ GEO.col[sq], BOARD_H - 1 - GEO.row[sq] });
+        return a;
 }();
-inline constexpr auto RUNS = [] {
-        std::array<Run, NUM_RUNS> a{};
-        std::size_t n = 0;
-        for (int sq = 0; sq < N; ++sq) {
-                if (starts_run(sq)) a[n++].first = sq;
-                a[n - 1].squares |= ludi_square(sq);
-        }
+inline constexpr bool IN_ROW_ORDER = std::ranges::is_sorted(SQUARE_OF);
+inline constexpr auto DENSE_OF_SQUARE = [] {    // and back
+        std::array<std::uint8_t, State::board_type::embedding.size()> a{};
+        for (std::size_t sq = 0; sq < SQUARE_OF.size(); ++sq) a[std::size_t(SQUARE_OF[sq])] = std::uint8_t(sq);
+        return a;
+}();
+static_assert(N <= 256);
+inline constexpr auto BLOCK_SQUARES = [] {      // the squares of each block
+        std::array<Set, std::size_t(BLOCKS)> a{};
+        for (std::size_t sq = 0; sq < SQUARE_OF.size(); ++sq) a[sq / 64] |= SQUARE_OF[sq];
         return a;
 }();
 
 [[gnu::always_inline]] inline Set to_set(bitboard const& x)
 {
-        return [&]<std::size_t... R>(std::index_sequence<R...>) {
-                return (bit_expand(std::uint64_t(block_bits(x, RUNS[R].first / 64)) >> RUNS[R].first % 64, RUNS[R].squares) | ...);
-        }(std::make_index_sequence<NUM_RUNS>());
+        if constexpr (IN_ROW_ORDER)
+                return [&]<std::size_t... B>(std::index_sequence<B...>) {
+                        return (bit_expand(std::uint64_t(block_bits(x, int(B))), BLOCK_SQUARES[B]) | ...);
+                }(std::make_index_sequence<std::size_t(BLOCKS)>());
+        else {
+                Set s;
+                for (auto const sq : x) s |= SQUARE_OF[std::size_t(sq)];
+                return s;
+        }
 }
 [[gnu::always_inline]] inline bitboard to_dense(Set const& x)
 {
-        return [&]<std::size_t... R>(std::index_sequence<R...>) {
-                return (bitboard_of_block(bit_compress<std::uint64_t>(x, RUNS[R].squares) << RUNS[R].first % 64, RUNS[R].first / 64) | ...);
-        }(std::make_index_sequence<NUM_RUNS>());
+        if constexpr (IN_ROW_ORDER)
+                return [&]<std::size_t... B>(std::index_sequence<B...>) {
+                        return (bitboard_of_block(bit_compress<std::uint64_t>(x, BLOCK_SQUARES[B]), int(B)) | ...);
+                }(std::make_index_sequence<std::size_t(BLOCKS)>());
+        else {
+                bitboard b;
+                for (auto const sq : x) b.insert(DENSE_OF_SQUARE[std::size_t(sq)]);
+                return b;
+        }
 }
 
 [[gnu::always_inline]] inline State to_state(Pos const& p)

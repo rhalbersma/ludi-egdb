@@ -9,9 +9,9 @@
 // The board and the rules chosen at compile time, positions, moves, slices and their index, and positions as text: what
 // the builder of the databases (tbgen) and the earlier programs (egdb_6x6, thompson86) share.
 
-#include <tabula/games/draughts.hpp>               // basic_draughts, draughts:: boards
-#include <tabula/grids/chequer.hpp>               // chequer
-#include <tabula/lake.hpp>                        // basic_lake, square_literals
+#include <ludi/dctl.hpp>                            // board, variants
+#include <ludi/geom/played.hpp>                    // played
+#include <ludi/geom/region.hpp>                    // point, rect, region, vector
 #include <xstd/bits/bit/bit_compress.hpp>          // bit_compress
 #include <xstd/bits/bit/bit_convert.hpp>           // bit_convert
 #include <xstd/bits/bit/bit_expand.hpp>            // bit_expand
@@ -31,6 +31,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -38,74 +39,88 @@
 
 namespace {
 
-// The board: any tabula draughts board (tabula::basic_draughts: width, height, the colour of the corner a1, squares
-// removed as a lake), chosen at compile time: -DEGDB_BOARD=<a tabula board type> (e.g. tabula::draughts::mertens_cut_j10),
-// else -DEGDB_WIDTH=, -DEGDB_HEIGHT=, -DEGDB_PARITY= (1: a1 dark, playable, the default; 0: a1 light) and
-// -DEGDB_LAKE='"h8"_sq, ...' (default 6 x 6, parity 1, no lake). The playable squares (dark, not in the lake) are
-// numbered as in PDN: the squares of the chequer, lake squares included, 1.. in reading order from the top left
-// (tabula: the index on the board flipped upside down); inside, the playable squares are 0..N-1 in that order (dense),
-// so a row is a run of consecutive squares. White's men move up and promote on the top row, Black's down to the bottom
-// row.
-#ifndef EGDB_WIDTH
-#define EGDB_WIDTH 6
+// The game: any of Ludi-dctl's variants by its name, for its rules, its goal and its board. Another board is given by
+// -DEGDB_BOARD=<a ludi::dctl::board>, or by -DEGDB_WIDTH= and -DEGDB_HEIGHT=, with -DEGDB_PARITY= (1: a1 dark, playable, the
+// default; 0: a1 light) and the squares cut out of it, -DEGDB_LAKE=h8,j10. The playable squares are numbered as in PDN: the
+// dark squares, those cut out included, 1.. in reading order from the top left; inside, the playable squares are 0..N-1 in
+// that order (dense), so a row is a run of consecutive squares. White's men move up and promote on the top row, Black's
+// down to the bottom row.
+#ifndef EGDB_VARIANT
+#define EGDB_VARIANT international
 #endif
-#ifndef EGDB_HEIGHT
-#define EGDB_HEIGHT 6
-#endif
+#define EGDB_TEXT_OF(...) #__VA_ARGS__
+#define EGDB_TEXT(...) EGDB_TEXT_OF(__VA_ARGS__)
 #ifndef EGDB_PARITY
 #define EGDB_PARITY 1
 #endif
 #ifndef EGDB_LAKE
 #define EGDB_LAKE
 #endif
-using namespace tabula::square_literals;
-#ifdef EGDB_BOARD
-using Board = EGDB_BOARD;
-#else
-using Board = tabula::basic_draughts<EGDB_WIDTH, EGDB_HEIGHT, EGDB_PARITY, tabula::basic_lake<EGDB_LAKE>>;
-#endif
-constexpr tabula::chequer GRID = Board::grid;
-constexpr int BOARD_W = GRID.width, BOARD_H = GRID.height;
-constexpr tabula::chequer PDN_GRID = GRID.flip();     // the same squares, rank 0 at the top: index = PDN number - 1
-constexpr int PDN_SIZE = PDN_GRID.size();              // the dark squares, lake squares included
+constexpr auto GAME = ludi::dctl::variants::EGDB_VARIANT;
+constexpr std::string_view GAME_NAME = EGDB_TEXT(EGDB_VARIANT);
 
-// a square (file, row from the top) is playable: on the board, dark and not in the lake
-constexpr bool playable(int file, int row)
+// A board of w by h without the squares of a list such as "h8,j10".
+constexpr ludi::dctl::board make_board(int w, int h, bool a1, std::string_view lake)
 {
-        return PDN_GRID.is_valid(std::pair{ file, row }) && Board::is_valid(Board::square(file, BOARD_H - 1 - row));
+        auto region = ludi::geom::region(ludi::geom::rect(w, h));
+        for (std::size_t i = 0; i < lake.size();) {
+                if (lake[i] < 'a' || lake[i] > 'z') { ++i; continue; }
+                int const file = lake[i++] - 'a';
+                int rank = 0;
+                while (i < lake.size() && lake[i] >= '0' && lake[i] <= '9') rank = 10 * rank + (lake[i++] - '0');
+                region = region - ludi::geom::rect(ludi::geom::point{ file, rank - 1 }, ludi::geom::vector{ 1, 1 });
+        }
+        return { .region = region, .played = a1 ? ludi::geom::played::even : ludi::geom::played::odd };
 }
+
+#if defined(EGDB_BOARD)
+constexpr ludi::dctl::board BOARD = EGDB_BOARD;
+#elif defined(EGDB_WIDTH)
+constexpr ludi::dctl::board BOARD = make_board(EGDB_WIDTH, EGDB_HEIGHT, EGDB_PARITY != 0, EGDB_TEXT(EGDB_LAKE));
+#else
+constexpr ludi::dctl::board BOARD = GAME.board;
+#endif
+constexpr int BOARD_W = BOARD.region.bounding_rect().extent.file, BOARD_H = BOARD.region.bounding_rect().extent.rank;
+constexpr int PARITY = BOARD.played == ludi::geom::played::even ? 1 : 0;       // 1: a1 is dark
+
+// a square (file, row from the top) is dark; the corner a1 is, or its neighbours are
+constexpr bool dark(int file, int row) { return (file + BOARD_H - 1 - row) % 2 != PARITY; }
+constexpr int PDN_SIZE = (BOARD_W * BOARD_H + PARITY) / 2;     // the dark squares, those cut out included
 
 struct Geometry {
         int n = 0;                                      // playable squares
-        std::array<int, PDN_SIZE> dense{};              // PDN index -> playable square, -1 for a lake square
+        std::array<int, PDN_SIZE> dense{};              // PDN index -> playable square, -1 for a square cut out
+        std::array<int, PDN_SIZE> pdn_row{}, pdn_col{}; // PDN index -> row from the top, file
         std::array<int, PDN_SIZE> pdn{}, row{}, col{};  // playable square -> PDN index, row from the top, file
 };
 constexpr Geometry GEO = [] {
         Geometry g;
-        for (int i = 0; i < PDN_SIZE; ++i) {
-                auto const [c, r] = PDN_GRID.coordinates(i);
-                g.dense[std::size_t(i)] = -1;
-                if (!playable(c, r)) continue;
-                g.dense[std::size_t(i)] = g.n;
-                g.pdn[std::size_t(g.n)] = i; g.row[std::size_t(g.n)] = r; g.col[std::size_t(g.n)] = c;
-                ++g.n;
-        }
+        std::size_t i = 0;
+        for (int r = 0; r < BOARD_H; ++r)
+                for (int c = 0; c < BOARD_W; ++c) {
+                        if (!dark(c, r)) continue;
+                        g.pdn_row[i] = r; g.pdn_col[i] = c;
+                        g.dense[i] = -1;
+                        if (BOARD.region.contains(ludi::geom::point{ c, BOARD_H - 1 - r })) {
+                                auto const s = std::size_t(g.n);
+                                g.dense[i] = g.n;
+                                g.pdn[s] = int(i); g.row[s] = r; g.col[s] = c;
+                                ++g.n;
+                        }
+                        ++i;
+                }
         return g;
 }();
 constexpr int N = GEO.n;
 static_assert(BOARD_H >= 3 && N >= 2, "a board with a row between the promotion rows");
-static_assert([] { for (int i = 0; i < PDN_SIZE; ++i) { auto const [c, r] = PDN_GRID.coordinates(i); if (PDN_GRID.index(std::pair{ c, r }) != i) return false; } return true; }(),
-              "tabula's PDN numbering: index and coordinates are inverse");
 
-// the board's name, the top of the database tree: WxH, then -p0 for a light a1, then the lake squares (10x10-h8)
+// the board's name, the top of the database tree: WxH, then -p0 for a light a1, then the squares cut out (10x10-h8)
 std::string board_name()
 {
-        std::string s = std::to_string(BOARD_W) + "x" + std::to_string(BOARD_H) + (GRID.parity == 0 ? "-p0" : "");
+        std::string s = std::to_string(BOARD_W) + "x" + std::to_string(BOARD_H) + (PARITY == 0 ? "-p0" : "");
         for (int i = 0; i < PDN_SIZE; ++i)
-                if (GEO.dense[std::size_t(i)] < 0) {
-                        auto const [c, r] = PDN_GRID.coordinates(i);
-                        s += "-" + std::string(1, char('a' + c)) + std::to_string(BOARD_H - r);
-                }
+                if (GEO.dense[std::size_t(i)] < 0)
+                        s += "-" + std::string(1, char('a' + GEO.pdn_col[std::size_t(i)])) + std::to_string(BOARD_H - GEO.pdn_row[std::size_t(i)]);
         return s;
 }
 
@@ -148,7 +163,7 @@ B bitboard_of_block(word w, int b)                      // the inverse: one bloc
 
 constexpr int row_of(int s) { return GEO.row[std::size_t(s)]; }        // 0 = the top row
 constexpr int col_of(int s) { return GEO.col[std::size_t(s)]; }        // 0 = file a
-constexpr int square_at(int r, int c) { return playable(c, r) ? GEO.dense[std::size_t(PDN_GRID.index(std::pair{ c, r }))] : -1; }
+constexpr int square_at(int r, int c) { return 0 <= c && c < BOARD_W && 0 <= r && r < BOARD_H && dark(c, r) ? GEO.dense[std::size_t((c + r * BOARD_W) / 2)] : -1; }
 
 // the squares of each row, from the top
 constexpr std::array<bitboard, BOARD_H> ROW_SQUARES = [] {
@@ -215,7 +230,7 @@ constexpr MirrorKind MIRROR = [] {
         return MirrorKind::none;                        // for tests: every material in both colours, no lookup through the mirror
 #endif
         auto const maps = [](auto f) {
-                for (int s = 0; s < N; ++s) { auto const [c, r] = f(GEO.col[std::size_t(s)], GEO.row[std::size_t(s)]); if (!playable(c, r)) return false; }
+                for (int s = 0; s < N; ++s) { auto const [c, r] = f(GEO.col[std::size_t(s)], GEO.row[std::size_t(s)]); if (square_at(r, c) < 0) return false; }
                 return true;
         };
         if (maps([](int c, int r) { return std::pair{ BOARD_W - 1 - c, BOARD_H - 1 - r }; })) return MirrorKind::rotation;

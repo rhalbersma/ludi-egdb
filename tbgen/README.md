@@ -2,12 +2,12 @@
 
 `tbgen.cpp` builds endgame databases by the method of Ronald de Man's `rtbgen`: its passes follow his and share their
 vocabulary, but none of his code is used. (`rtbgen` is the generator of the Syzygy tablebases for chess, whose `r`
-names its variant, regular chess, as `a` names atomic and `s` suicide.) Here the binaries are named as GCC names its
-cross compilers, `<rules>[-<objective>]-<board>-tbgen`: the rules (**international** draughts, or English
-**checkers**, `-DEGDB_6X6_CHECKERS=1`), the objective (standard, or **giveaway**: no moves wins, or **breakthrough**:
-the first promotion wins; `-DEGDB_OBJECTIVE=0, 1, 2`) and the board, 6×6 by default, any tabula draughts board
-(bitboards in blocks of 64 squares) with `-DEGDB_WIDTH`, `-DEGDB_HEIGHT`, `-DEGDB_PARITY` (a1 dark or light) and
-`-DEGDB_LAKE` (removed squares), or a tabula preset with `-DEGDB_BOARD`. CMake builds the 6×6 arsenal (both rules ×
+names its variant, regular chess, as `a` names atomic and `s` suicide.) The moves are Ludi-dctl's. Here the binaries are named as GCC names its
+cross compilers, `<rules>[-<objective>]-<board>-tbgen`. The rules, the objective (standard, or **giveaway**: no moves
+wins, or **breakthrough**: the first promotion wins) and the board are those of a variant of Ludi-dctl, any of them by
+its name: `-DEGDB_VARIANT=killer` (default `international`; `suicide` is the giveaway of `checkers`, `kingscourt` its
+breakthrough). Another board (bitboards in blocks of 64 squares) with `-DEGDB_WIDTH`, `-DEGDB_HEIGHT`, `-DEGDB_PARITY`
+(a1 dark or light) and `-DEGDB_LAKE=h8,j10` (removed squares), or a `ludi::dctl::board` with `-DEGDB_BOARD`. CMake builds the 6×6 arsenal (both rules ×
 the three objectives, e.g. `international-6x6-tbgen`, `checkers-giveaway-6x6-tbgen`) and `checkers-8x8-tbgen`,
 `international-10x10-tbgen`, `checkers-8x8-p0-tbgen`, `international-10x10-j10-tbgen`, `international-6x5-tbgen`,
 `international-12x12-tbgen` (`-DEGDB_TOOLCHAINS=` picks some). Where the board has no colour mirror (an odd width with
@@ -218,7 +218,7 @@ giveaway breakthrough BOARDS 6x6 PIECES 6v6)`; see [`examples/solving_6x6/`](../
 CMake targets fetch Boost 1.92 (Hash2 and Container) from source. By hand (Boost.Hash2's headers on the include path):
 
 ```bash
-g++-14 -std=c++23 -O2 -march=native -fopenmp -I<boost-hash2>/include -I<xstd-bits>/include -I<xstd-ints>/include -I<xstd-misc>/include -I<tabula>/include tbgen/tbgen.cpp -lzstd -ltbb -o build/international-6x6-tbgen
+g++-14 -std=c++23 -O2 -march=native -I<boost-hash2>/include -I<xstd-bits>/include -I<xstd-ints>/include -I<xstd-misc>/include -I<ludi-geom>/include -I<ludi-tree>/include -I<ludi-dctl>/include -DEGDB_WIDTH=6 -DEGDB_HEIGHT=6 tbgen/tbgen.cpp -lzstd -ltbb -o build/international-6x6-tbgen
 ```
 
 ```bash
