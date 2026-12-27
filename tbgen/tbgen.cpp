@@ -1611,6 +1611,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                             side_by_side = std::uint64_t(g_threads - 1) * tables;     // the engine's tables of a group per thread
         bool const room = side_by_side <= spare;
         g_inputs.open(c, room ? spare - side_by_side : spare, policy);
+        if (!g_full) flatten_inputs(c, policy);
         double const t_inputs = seconds_since(ti);
         std::unique_ptr<DepthSink<std::uint16_t>> sink;
         if (g_group_files) {
@@ -2342,15 +2343,15 @@ void Inputs::open(Material c, std::uint64_t room, ExecutionPolicy const& policy)
                 std::uint64_t const size = mat_index(m).size;
                 Input in{ .index = &mat_index(m), .file = &f, .one = one_sided(m) };
                 used += bytes(m);
-                Input& stored = table_[key(m)];
+                Input& entry = table_[key(m)];
                 for (int side = 0; side < sides(m) && used <= room; ++side) {
                         Values& v = values_.emplace_back();             // (not zeroed: the pages are first touched by the threads that fill them)
                         if (f.wide()) in.words[std::size_t(side)] = (v.words = std::make_unique_for_overwrite<std::uint16_t[]>(size)).get();
                         else in.bytes[std::size_t(side)] = (v.bytes = std::make_unique_for_overwrite<std::uint8_t[]>(size)).get();
-                        for (std::uint64_t b = 0; b < ValueFile::blocks(size); ++b) work.push_back({ &stored, m, side, b });
+                        for (std::uint64_t b = 0; b < ValueFile::blocks(size); ++b) work.push_back({ &entry, m, side, b });
                 }
-                stored = in;
-                if (Material const w = mirror_of(m); w != m) { in.mirrored = true; table_[key(w)] = in; }
+                entry = in;
+                if (Material const w = mirror_of(m); !stored(w)) { in.mirrored = true; table_[key(w)] = in; }
         }
         std::for_each(policy, work.begin(), work.end(), [](Block const& w) {
                 std::uint64_t const lo = w.b * ValueFile::BLOCK, n = std::min(ValueFile::BLOCK, w.in->index->size - lo);
