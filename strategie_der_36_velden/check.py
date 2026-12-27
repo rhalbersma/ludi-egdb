@@ -24,9 +24,16 @@ from claims import DIAGRAMS, LINES  # noqa: E402
 
 class Engine:
     def __init__(self, exe, slicemax, db=None, attach=None, store=None):
-        self.p = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        served = store and (Path(store) / 'dtm').is_dir()       # a store of tbgen, else one of egdb_6x6
+        command = [exe, 'serve', store] if served else [exe]
+        self.p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         self.cache = {}
         self.limit = 12 if store else slicemax      # every position with at most this many pieces is in the databases
+        if served:
+            r = self.p.stdout.readline()
+            if r.strip() != 'ready':
+                raise RuntimeError(f'cannot open the store {store}: {r}')
+            return
         if store:
             out = self.cmd(f'store {store}')
             if not out or not out[0].startswith('store ok'):
@@ -63,7 +70,7 @@ class Engine:
             val = out[0].split()[1]
             moves = []
             for r in out[1:]:
-                _, nota, v, nxt = r.split()
+                *_, nota, v, nxt = r.split()            # tbgen gives the algebraic notation before the numeric one
                 moves.append((nota, v, nxt))
             self.cache[fen] = (val, moves)
         return self.cache[fen]

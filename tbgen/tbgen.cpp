@@ -72,6 +72,7 @@
 //                                                            (ctest's SKIP_RETURN_CODE)
 //        tbgen checkall <dir> n dtm                         every value of every material of at most n pieces against its successors,
 //                                                            and the .wdl against the values
+//        tbgen serve <dir> [white black]                    values on request from a store, on stdin and stdout (see serve)
 //        tbgen longest <dir> n dtm                          per endgame of at most n pieces the longest win with White to
 //                                                            move: plies, positions, a FEN and the best line, tab-separated
 //        tbgen cmp86 <dir> <dir_thompson86> n dtm           the same half results (dmW, dmL) as thompson86, for every
@@ -2505,6 +2506,115 @@ std::string best_line(Pos p, std::uint16_t v)
         return line;
 }
 
+// serve <dir> [white black]: the values of a store on request, a line on stdin each, for the sites and other programs. With
+// two numbers of kings it starts with "LONGEST FEN": a position with White to move and the longest win of that endgame, in
+// which neither side can capture if there is one. Then "ready", and for each request an answer that ends with "end":
+//   geom      "geom W H PARITY", "sq PDN COLUMN RANK" for each square, "lake COLUMN RANK" for each square removed
+//   pos FEN   "val V", then "move ALGEBRAIC NUMERIC V FEN" for each move, the best first
+//   val FEN   "val V"
+//   moves FEN "move ALGEBRAIC NUMERIC FEN" for each move
+// V: Wn, Ln (n plies) or D, for the side to move or the one that makes the move; columns and ranks count from 0 at a1
+bool serve(std::string const& dir, std::optional<std::pair<int, int>> kings)
+{
+        g_dir = dir;
+        open_store(dir, 64);
+        g_current = Material{ -1, -1, -1, -1 };
+        g_frozen = true;
+        auto const in_store = [](Pos const& p) {                        // or the side to move has nothing left, and has lost
+                return (p.m[p.stm] | p.k[p.stm]).empty() || g_files.contains({ canonical(material_of(p)), 0 });
+        };
+        auto const show = [](std::uint16_t v) { return v == 0 ? std::string("D") : (is_win(v) ? "W" : "L") + std::to_string(plies(v)); };
+        auto const column = [](int i) { return GEO.pdn_col[std::size_t(i)]; };
+        auto const rank = [](int i) { return BOARD_H - 1 - GEO.pdn_row[std::size_t(i)]; };
+        auto const algebraic = [&](Move const& mv) {
+                auto const name = [&](int sq) {
+                        int const i = pdn_number(sq) - 1;
+                        return std::string(1, char('a' + column(i))) + std::to_string(rank(i) + 1);
+                };
+                return name(mv.from) + (mv.captured.empty() ? "-" : "x") + name(mv.to);
+        };
+        // equal moves in a fixed order, that of the published lines: by the square they leave, then up and right, up and left,
+        // down and right, down and left, the nearest square first; captures by the squares they leave and reach
+        auto const order = [&](Move const& mv) {
+                int const from = pdn_number(mv.from) - 1, to = pdn_number(mv.to) - 1;
+                if (!mv.captured.empty()) return std::tuple(from, to, 0);
+                int const direction = (rank(to) < rank(from) ? 2 : 0) + (column(to) < column(from) ? 1 : 0);
+                return std::tuple(from, direction, std::abs(rank(to) - rank(from)));
+        };
+        if (kings) {
+                Material const asked{ 0, kings->first, 0, kings->second };
+                Material const c = canonical(asked);
+                int const side = c == asked ? 0 : 1;                    // White as asked is Black as stored, or not
+                int longest = 0;
+                // the longest, then one without captures, then the first by White's and then Black's squares, the last ones first
+                auto const squares = [](Pos const& p) {
+                        std::vector<int> v;
+                        for (int const s : { 0, 1 }) {
+                                auto const first = v.size();
+                                for (std::size_t const sq : p.k[s]) v.push_back(int(sq));
+                                std::ranges::reverse(v.begin() + std::ptrdiff_t(first), v.end());
+                        }
+                        return v;
+                };
+                bool quiet = false;
+                Pos best{};
+                std::vector<int> best_squares;
+                for (auto const& g : loaded_groups_of(c))
+                        for (std::uint64_t i = 0; i < g.P; ++i) {
+                                Pos const p = g.pos(i, side);
+                                std::uint16_t const v = probe(p);
+                                if (!is_win(v) || plies(v) < longest) continue;
+                                bool const q = !ludi_moves::has_capture(p) && !ludi_moves::has_capture(g.pos(i, 1 - side));
+                                if (plies(v) == longest && q < quiet) continue;
+                                Pos const asked_for = side == 0 ? p : mirror(p);
+                                auto const now = squares(asked_for);
+                                if (plies(v) == longest && q == quiet && now >= best_squares) continue;
+                                longest = plies(v);
+                                quiet = q;
+                                best = asked_for;
+                                best_squares = now;
+                        }
+                if (longest > 0) std::cout << "LONGEST " << fen_of(best) << '\n';
+        }
+        std::cout << "ready" << std::endl;
+        for (std::string line; std::getline(std::cin, line);) {
+                auto const space = line.find(' ');
+                std::string const cmd = line.substr(0, space), arg = space == std::string::npos ? "" : line.substr(space + 1);
+                Pos p;
+                if (cmd == "geom") {
+                        std::cout << "geom " << BOARD_W << ' ' << BOARD_H << ' ' << (dark(BOARD_H - 1, 0) ? 1 : 0) << '\n';
+                        for (int i = 0; i < PDN_SIZE; ++i) {
+                                bool const there = GEO.dense[std::size_t(i)] >= 0;
+                                std::cout << (there ? "sq " + std::to_string(i + 1) : std::string("lake")) << ' ' << column(i) << ' ' << rank(i) << '\n';
+                        }
+                } else if (cmd != "pos" && cmd != "val" && cmd != "moves") {
+                        std::cout << "error unknown command\n";
+                } else if (!parse_fen(arg, p)) {
+                        std::cout << "error bad FEN\n";
+                } else if (cmd != "moves" && !in_store(p)) {
+                        std::cout << "error not in database\n";
+                } else {
+                        if (cmd != "moves") std::cout << "val " << show(probe(p)) << '\n';
+                        auto ms = ludi_moves::moves(p);
+                        std::ranges::stable_sort(ms, {}, order);
+                        if (cmd == "moves")
+                                for (auto const& mv : ms) std::cout << "move " << algebraic(mv) << ' ' << notation(mv) << ' ' << fen_of(mv.next) << '\n';
+                        if (cmd == "pos") {
+                                std::vector<std::pair<int, std::string>> rows;  // a win the sooner the better, a loss the later
+                                for (auto const& mv : ms) {
+                                        std::uint16_t const v = move_value(p, mv);
+                                        rows.emplace_back(v == 0 ? 0 : is_win(v) ? 1'000'000 - plies(v) : plies(v) - 1'000'000,
+                                                          "move " + algebraic(mv) + " " + notation(mv) + " " + show(v) + " " + fen_of(mv.next));
+                                }
+                                std::ranges::stable_sort(rows, std::greater{}, &std::pair<int, std::string>::first);
+                                for (auto const& row : rows) std::cout << row.second << '\n';
+                        }
+                }
+                std::cout << "end" << std::endl;
+        }
+        return true;
+}
+
 // longest <dir> n dtm: for each endgame of at most n pieces (White's men and kings, Black's men and kings) the longest
 // win with White to move: its plies, the number of positions with it, the first of them and its line of best play
 bool print_longest(std::string const& dir, int n)
@@ -2756,6 +2866,8 @@ int main(int argc, char* argv[])
         }
         if (a.size() == 4 && a[0] == "longest" && parse_metric(a[3]))
                 return print_longest(a[1], parse_pieces(a[2])) ? 0 : 1;
+        if ((a.size() == 2 || a.size() == 4) && a[0] == "serve")
+                return serve(a[1], a.size() == 4 ? std::optional(std::pair(std::stoi(a[2]), std::stoi(a[3]))) : std::nullopt) ? 0 : 1;
         if (a.size() == 4 && a[0] == "checkall" && parse_metric(a[3]))
                 return check_all(a[1], parse_pieces(a[2])) ? 0 : 1;
         if (a.size() == 5 && a[0] == "cmp86" && parse_metric(a[4])) return compare_thompson86(a[1], a[2], parse_pieces(a[3])) ? 0 : 1;
@@ -2780,6 +2892,6 @@ int main(int argc, char* argv[])
         }
         if (a.size() >= 2 && a[0] == "probe") return probe_positions(a[1], std::vector<std::string>(a.begin() + 2, a.end())) ? 0 : 1;
         std::cerr << "usage: tbgen build <dir> wp bp wm bm dtm [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [auto|groups|bytes|array] [stats] [material|tempi|configuration] [mem=MB]"
-                     " | bench n [samples] | configure n dtm|dtc|dtz [granularity] | check <dir> <name> | checkall <dir> n dtm | longest <dir> n dtm | cmp86 <dir> <dir_thompson86> n dtm | probe <dir> [FEN...] | full <dir> wp bp wm bm [threads=N] | stats <dir> wp bp wm bm [threads=N] | reencode <dir> <out> wp bp wm bm [threads=N]" << std::endl;
+                     " | bench n [samples] | configure n dtm|dtc|dtz [granularity] | check <dir> <name> | checkall <dir> n dtm | longest <dir> n dtm | serve <dir> [white black] | cmp86 <dir> <dir_thompson86> n dtm | probe <dir> [FEN...] | full <dir> wp bp wm bm [threads=N] | stats <dir> wp bp wm bm [threads=N] | reencode <dir> <out> wp bp wm bm [threads=N]" << std::endl;
         return 2;
 }

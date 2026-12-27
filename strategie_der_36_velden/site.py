@@ -179,7 +179,7 @@ class Oracle:
         out = self.eng.cmd('moves ' + fen)
         legal = []
         for r in out:
-            _, nota, nxt = r.split()
+            *_, nota, nxt = r.split()
             v = self.value(nxt)
             legal.append((nota, mover(v) if v else '?', nxt))
         legal.sort(key=lambda m: rank(m[1]) if m[1] != '?' else (3, 0))

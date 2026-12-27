@@ -8,7 +8,7 @@
 the site (building the 3-1 databases of all 131 boards and colourings takes about half an hour). Resumable: boards
 already in the file are skipped.
 
-usage: longest31.py [path/to/egdb_fast]
+usage: longest31.py [tbgen|path/to/egdb_fast]
 """
 
 import gzip
@@ -20,9 +20,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'common'))
-from sitekit import CachedEngine, FastEngine   # noqa: E402
+from sitekit import CachedEngine, board_engine   # noqa: E402
 
-EXE = sys.argv[1] if len(sys.argv) > 1 else str(HERE.parent / 'build' / 'egdb_fast')
+EXE = sys.argv[1] if len(sys.argv) > 1 else 'tbgen'   # or the path of egdb_fast
 OUT = HERE / 'longest31.json.gz'
 
 spec = importlib.util.spec_from_file_location('site31', HERE / 'site.py')
@@ -39,7 +39,7 @@ for h, cells in site.RESULTS_31.items():
             key = f'{w}x{h} {corners}'
             if key in data or n == 0:          # 0: no position is won (3×3 unplayable corners)
                 continue
-            e = FastEngine(EXE, '--width', w, '--height', h, '--corners', corners, '--white', 3, '--black', 1)
+            e = board_engine(EXE, '--width', w, '--height', h, '--corners', corners, '--white', 3, '--black', 1)
             assert e.longest and e.analyse(e.longest)[0] == f'W{n}', (key, part, e.longest)
             data[key] = CachedEngine.entry(e, n)
             e.p.terminate()

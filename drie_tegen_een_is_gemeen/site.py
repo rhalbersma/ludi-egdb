@@ -7,9 +7,9 @@
 """Companion site (GitHub Pages) for the kings-only endgames of "Drie tegen één is gemeen" (Gerrit L. de Bruijn and
 Aad N.J. Thoen, 1988): 2 kings
 against 1 and 3 kings against 1 in international draughts on boards of every size, the trapping positions and
-10x10 with one square removed. Every position is clickable; the values come from egdb_fast --serve.
+10x10 with one square removed. Every position is clickable; the values come from tbgen, or from the earlier egdb_fast.
 
-usage: site.py [--engine build/egdb_fast] [--out _site/drie_tegen_een_is_gemeen]
+usage: site.py [--engine tbgen|build/egdb_fast] [--out _site/drie_tegen_een_is_gemeen]
 """
 
 import argparse
@@ -22,7 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / 'common'))
-from sitekit import CachedEngine, FastEngine, Page, esc, lang_link, menu, write_page   # noqa: E402
+from sitekit import CachedEngine, Page, board_engine, esc, lang_link, menu, write_page   # noqa: E402
 
 TITLE = 'Drie tegen één is gemeen'
 
@@ -92,7 +92,7 @@ class Site:
 
     def engine(self, key, *args):
         if key not in self.engines:
-            self.engines[key] = FastEngine(self.exe, *args)
+            self.engines[key] = board_engine(self.exe, *args)
         return self.engines[key]
 
     def nav(self, current=None):
@@ -570,7 +570,7 @@ capture.</p>''')]
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--engine', default=str(ROOT / 'build' / 'egdb_fast'))
+    ap.add_argument('--engine', default='tbgen', help='tbgen (the default) or the path of egdb_fast')
     ap.add_argument('--out', default=str(ROOT / '_site' / 'drie_tegen_een_is_gemeen'))
     args = ap.parse_args()
     engines = {}

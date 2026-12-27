@@ -617,7 +617,7 @@ python3 strategie_der_36_velden/check.py build/egdb_6x6 --store data/units
 ```
 
 ```bash
-python3 strategie_der_36_velden/site.py build/egdb_6x6 --store data/units
+python3 strategie_der_36_velden/site.py build/egdb_6x6 --store data/units   # or tbgen and its store
 ```
 
 ```bash

@@ -226,11 +226,16 @@ snakemake -s tbgen/Snakefile --cores 4 --config engine=build/international-6x6-t
 ```
 
 `policy=par` runs each job with `std::execution::par`; `rounds=scan` finds the frontiers by full scans. Development
-checks, outside the run, on a finished store: `tbgen checkall <dir> n dtm` builds `egdb_6x6`'s databases in memory and
-compares every position of every material (and every value against its recomputation from the successors, and the
-`.wdl` against the values); `tbgen cmp86 <dir> <dir_thompson86> n dtm` compares, for every material with at most n
+checks, outside the run, on a finished store: `tbgen checkall <dir> n dtm` compares
+every value of every material with its recomputation from the successors, and the `.wdl` with the values; `tbgen cmp86 <dir> <dir_thompson86> n dtm` compares, for every material with at most n
 pieces, both colours, the `thompson86` files (`dmW` the White-to-move wins, `dmL` the Black-to-move losses) with the
 two-sided values.
+
+`tbgen serve <dir> [white black]` answers requests on stdin: the board, the value of a position, and its moves with their
+values, the best first (the format is in `tbgen.cpp`). The generators of the companion sites use it. Those of the
+kings-only sites compile the program for each board they need and keep it, with its databases, in `build/boards`; the
+include folders of the libraries are read from `build/tbgen.flags` (or the file that `EGDB_FLAGS` names). The earlier
+`egdb_fast` can still be given with `--engine`.
 
 **Scalable storage.** The algorithm is rtbgen's; the storage is `thompson86`'s, so a build can shed memory:
 
