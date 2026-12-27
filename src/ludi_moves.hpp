@@ -44,25 +44,44 @@ using Predecessors = ludi::dctl::basic_predecessor<V>;
 inline constexpr Set SQUARES = ludi::dctl::basic_mask<State::board_type>::squares;
 static_assert(SQUARES.size() == std::size_t(N));
 
-// The squares of Ludi-dctl's board that hold each block of 64 dense squares.
-inline constexpr auto BLOCK_OF = [] {
-        std::array<Set, std::size_t(BLOCKS)> a{};
-        int n = 0;
-        for (auto const sq : SQUARES) a[std::size_t(n++ / 64)] |= sq;
+// Ludi-dctl keeps a board in the orientation that takes the fewest bits, which is the reading order of the dense squares
+// or, where a corner is cut off, another one. A run: consecutive dense squares, of one block of 64, that have the same
+// order on Ludi-dctl's board, and their squares there. One run for each block on most boards.
+struct Run {
+        int first;
+        Set squares;
+};
+constexpr auto ludi_square(int sq)
+{
+        return State::board_type::square_type(ludi::geom::point{ GEO.col[std::size_t(sq)], BOARD_H - 1 - GEO.row[std::size_t(sq)] });
+}
+constexpr bool starts_run(int sq) { return sq % 64 == 0 || !(ludi_square(sq - 1) < ludi_square(sq)); }
+inline constexpr std::size_t NUM_RUNS = [] {
+        std::size_t n = 0;
+        for (int sq = 0; sq < N; ++sq) n += starts_run(sq);
+        return n;
+}();
+inline constexpr auto RUNS = [] {
+        std::array<Run, NUM_RUNS> a{};
+        std::size_t n = 0;
+        for (int sq = 0; sq < N; ++sq) {
+                if (starts_run(sq)) a[n++].first = sq;
+                a[n - 1].squares |= ludi_square(sq);
+        }
         return a;
 }();
 
 [[gnu::always_inline]] inline Set to_set(bitboard const& x)
 {
-        return [&]<std::size_t... B>(std::index_sequence<B...>) {
-                return (bit_expand(block_bits(x, int(B)), BLOCK_OF[B]) | ...);
-        }(std::make_index_sequence<std::size_t(BLOCKS)>());
+        return [&]<std::size_t... R>(std::index_sequence<R...>) {
+                return (bit_expand(std::uint64_t(block_bits(x, RUNS[R].first / 64)) >> RUNS[R].first % 64, RUNS[R].squares) | ...);
+        }(std::make_index_sequence<NUM_RUNS>());
 }
 [[gnu::always_inline]] inline bitboard to_dense(Set const& x)
 {
-        return [&]<std::size_t... B>(std::index_sequence<B...>) {
-                return (bitboard_of_block(bit_compress<std::uint64_t>(x, BLOCK_OF[B]), int(B)) | ...);
-        }(std::make_index_sequence<std::size_t(BLOCKS)>());
+        return [&]<std::size_t... R>(std::index_sequence<R...>) {
+                return (bitboard_of_block(bit_compress<std::uint64_t>(x, RUNS[R].squares) << RUNS[R].first % 64, RUNS[R].first / 64) | ...);
+        }(std::make_index_sequence<NUM_RUNS>());
 }
 
 [[gnu::always_inline]] inline State to_state(Pos const& p)

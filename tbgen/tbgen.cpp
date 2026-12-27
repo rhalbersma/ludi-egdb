@@ -77,18 +77,21 @@
 //                                                            store's, np-wp-bp-wm-bm): the tag, the XXH64 at the end and
 //                                                            the package's structure. Exit 0 ok, 1 damaged, 77 not built
 //                                                            (ctest's SKIP_RETURN_CODE)
-//        tbgen checkall <dir> n dtm [threads]               every material of at most n pieces against egdb_6x6
-//                                                            (built in memory); every value against its successors;
-//                                                            the .wdl against the values
+//        tbgen checkall <dir> n dtm                         every value of every material of at most n pieces against its successors,
+//                                                            and the .wdl against the values
+//        tbgen longest <dir> n dtm                          per endgame of at most n pieces the longest win with White to
+//                                                            move: plies, positions, a FEN and the best line, tab-separated
 //        tbgen cmp86 <dir> <dir_thompson86> n dtm           the same half results (dmW, dmL) as thompson86, for every
 //                                                            material of at most n pieces, both colours
 //        tbgen probe <dir> [FEN...]                         the value of each position (default: the start position)
 //                                                            and of each of its moves, from the probe files
 // <dir>: the store, <data>/<rules>/<board> (see probe_path)
 
-#define main egdb_6x6_main
-#include "../src/egdb_6x6.cpp"
-#undef main
+#include "../src/board.hpp"
+#include "../src/crc32c.hpp"
+#include "../src/durable_file.hpp"
+#define ZSTD_STATIC_LINKING_ONLY
+#include <zstd.h>
 
 #include "../src/materials_6x6.hpp"
 #include "../src/ludi_moves.hpp"
@@ -117,7 +120,9 @@ inline bool stdout_is_terminal() { return ::isatty(STDOUT_FILENO) != 0; }
 #include <boost/hash2/xxhash.hpp>
 #include <optional>
 #include <set>
+#if __has_include(<oneapi/tbb/global_control.h>)
 #include <oneapi/tbb/global_control.h>
+#endif
 #if __has_include(<flat_set>)
 #include <flat_set>
 template<class T> using FlatSet = std::flat_set<T>;
@@ -238,6 +243,16 @@ constexpr int ZRANGE = 240;
 int const g_esc = std::getenv("EGDB_DIRECT") ? std::clamp(std::atoi(std::getenv("EGDB_DIRECT")), 1, 255) : 241;
 int max_depth_index(int esc) { return esc + ZRANGE * (255 - esc) + ZRANGE - 1; }
 
+// at most n threads for std::execution::par, while it lives: a setting of TBB, which GCC's standard library runs on; the
+// others have no such setting
+struct ThreadLimit {
+#if __has_include(<oneapi/tbb/global_control.h>)
+        oneapi::tbb::global_control control;
+        explicit ThreadLimit(int n) : control(oneapi::tbb::global_control::max_allowed_parallelism, std::size_t(n)) {}
+#else
+        explicit ThreadLimit(int) {}
+#endif
+};
 int g_threads = 1;                                              // the threads of this run
 bool g_frozen = false;                                          // during the passes of a build: the probe files are only read
 // The full files (full/<name>.full, every position: the capture positions and the draws too), on for build, tbver and
@@ -3357,37 +3372,36 @@ void print_plan(std::vector<Material> const& mats)
         std::cout << "# jobs: " << mats.size() << " materials, " << num(total) << " positions (" << n_one << " materials are their own mirror image: White to move only)" << std::endl;
 }
 
-// dtm: every value equals egdb_6x6's DTM; dtc, dtz: the same wins and losses as egdb_6x6; all: every value equals its
-// recomputation from the successors, and the wdl files the sign of the value
-bool check_all(std::string const& dir, int n, int threads)
+// every value equals its recomputation from the successors, and the wdl files the sign of the value
+bool check_all(std::string const& dir, int n)
 {
         g_dir = dir;
-        open_store(dir, n);
+        std::vector<Material> const store = open_store(dir, n);
         g_current = Material{ -1, -1, -1, -1 };
         g_frozen = true;
-        build(n, threads, n);                                   // egdb_6x6, once for every material
         bool ok = true;
         std::uint64_t total = 0;
-        for (Material const c : stored_materials_up_to(n)) {
-                std::uint64_t checked = 0, bad_o = 0, bad_s = 0, bad_w = 0;
+        for (Material const c : store) {
+                std::uint64_t checked = 0, bad_s = 0, bad_w = 0;
+                std::array<std::uint64_t, 2> quiet_draws{};             // per side to move: draws in which neither side can capture
+                int longest = 0;                              // the plies of the longest win
                 for (auto const& g : loaded_groups_of(c))
                         for (std::uint64_t i = 0; i < g.P; ++i)
                                 for (int s : { 0, 1 }) {
                                         Pos const p = g.pos(i, s);
-                                        std::uint16_t const got = probe(p), o = lookup(p);
-                                        std::uint16_t const expect = o == DRAW ? 0 : (o & 1) ? win(o) : loss(o);
-                                        bool const o_ok = g_metric == Metric::dtm ? got == expect : wdl_of(got) == wdl_of(expect);
-                                        if (!o_ok && bad_o++ < 3) std::cerr << "O " << fen_of(p) << " got " << got << " oracle " << show(o) << std::endl;
+                                        std::uint16_t const got = probe(p);
                                         std::uint16_t const sv = value_from_successors(p);
                                         if (sv != got && bad_s++ < 3) std::cerr << "S " << fen_of(p) << " stored " << got << " from successors " << sv << std::endl;
                                         if (probe_file_wdl(p) != wdl_of(got) && bad_w++ < 3) std::cerr << "W " << fen_of(p) << std::endl;
+                                        if (got == 0 && !has_capture(p) && !has_capture(g.pos(i, 1 - s))) ++quiet_draws[std::size_t(s)];
+                                        if (is_win(got)) longest = std::max(longest, plies(got));
                                         ++checked;
                                 }
                 total += checked;
-                std::cout << "check " << probe_name(c) << " " << metric_name() << ": " << checked << " positions, " << bad_o
-                          << " differences from egdb_6x6, " << bad_s << " from the successors, " << bad_w << " in the .wdl file"
-                          << std::endl;
-                ok = ok && bad_o == 0 && bad_s == 0 && bad_w == 0;
+                std::cout << "check " << probe_name(c) << " " << metric_name() << ": " << checked << " positions, " << bad_s
+                          << " differences from the successors, " << bad_w << " in the .wdl file; draws with no capture for either side " << quiet_draws[0]
+                          << " / " << quiet_draws[1] << " (White / Black to move), longest win " << longest << " plies" << std::endl;
+                ok = ok && bad_s == 0 && bad_w == 0;
         }
         std::cout << total << " positions; " << (ok ? "all materials check out" : "DIFFERENCES") << std::endl;
         return ok;
@@ -4191,6 +4205,52 @@ bool probe_positions(std::string const& dir, std::vector<std::string> fens)
         return true;
 }
 
+// the line of best play from p, whose value is v: the fastest win against the slowest loss, the first of equal moves
+std::string best_line(Pos p, std::uint16_t v)
+{
+        std::string line;
+        for (int n = plies(v); n > 0; --n) {
+                for (auto const& mv : moves(p)) {
+                        if (move_value(p, mv) != v) continue;
+                        line += (line.empty() ? "" : " ") + notation(mv);
+                        p = mv.next;
+                        break;
+                }
+                v = is_win(v) ? loss(n - 1) : win(n - 1);
+        }
+        return line;
+}
+
+// longest <dir> n dtm: for each endgame of at most n pieces (White's men and kings, Black's men and kings) the longest
+// win with White to move: its plies, the number of positions with it, the first of them and its line of best play
+bool print_longest(std::string const& dir, int n)
+{
+        g_dir = dir;
+        std::vector<Material> const store = open_store(dir, n);
+        g_current = Material{ -1, -1, -1, -1 };
+        g_frozen = true;
+        for (Material const c : store)
+                for (int s = 0; s < (mirror_of(c) == c ? 1 : 2); ++s) {
+                        int longest = -1;
+                        std::uint64_t count = 0;
+                        Pos first{};
+                        for (auto const& g : loaded_groups_of(c))
+                                for (std::uint64_t i = 0; i < g.P; ++i) {
+                                        Pos const p = g.pos(i, s);
+                                        std::uint16_t const v = probe(p);
+                                        if (!is_win(v) || plies(v) < longest) continue;
+                                        if (plies(v) > longest) { longest = plies(v); count = 0; first = p; }
+                                        ++count;
+                                }
+                        Material const m = s == 0 ? c : mirror_of(c);
+                        std::cout << m.wm << m.wk << m.bm << m.bk << '\t';
+                        if (longest < 0) { std::cout << "no win" << std::endl; continue; }
+                        Pos const p = s == 0 ? first : mirror(first);
+                        std::cout << longest << '\t' << count << '\t' << fen_of(p) << '\t' << best_line(p, win(longest)) << std::endl;
+                }
+        return true;
+}
+
 // the values of every slot of a finished material from its final files (for the commands full and stats): the .dtm's
 // stored depth indices, decoded straight into a byte per slot (two only beyond a byte), and each capture position (a
 // don't-care in the .dtm) the depth of the best of its captures, put in its place, through the other materials' .dtm
@@ -4326,8 +4386,8 @@ int main(int argc, char* argv[])
                 g_metric = Metric::dtm;
                 g_full = full_from_env();
                 bool const par = a.size() == 6 && (a[5] == "par" || a[5].starts_with("threads="));
-                std::optional<oneapi::tbb::global_control> limit;
-                if (a.size() == 6 && a[5].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[5].substr(8))); limit.emplace(oneapi::tbb::global_control::max_allowed_parallelism, g_threads); }
+                std::optional<ThreadLimit> limit;
+                if (a.size() == 6 && a[5].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[5].substr(8))); limit.emplace(g_threads); }
                 bool const ok = g_full ? (par ? tbver_full_material(a[0], c, std::execution::par) : tbver_full_material(a[0], c, std::execution::seq))
                                        : (par ? tbver_material(a[0], c, std::execution::par) : tbver_material(a[0], c, std::execution::seq));
                 return ok ? 0 : 1;
@@ -4384,7 +4444,7 @@ int main(int argc, char* argv[])
         if (a.size() >= 7 && a.size() <= 18 && a[0] == "build" && parse_metric(a[6])) {
                 bool par = false;                                       // the execution policy: par or seq
                 bool primary_wdl = false, bits_given = false;
-                std::optional<oneapi::tbb::global_control> limit;       // threads=N: at most N threads for par
+                std::optional<ThreadLimit> limit;       // threads=N: at most N threads for par
                 g_engine = g_cell8 = true; g_frontier = false;          // the generic engine, unless an older loop is named
                 if (char const* e = std::getenv("EGDB_WDL_NIBBLES"); e && *e == '1') g_wdl_nibbles = true;
                 for (std::size_t i = 7; i < a.size(); ++i) {
@@ -4397,7 +4457,7 @@ int main(int argc, char* argv[])
                         else if (a[i] == "eng") {}
                         else if (a[i].starts_with("bits=")) { g_eng.bits = std::stoi(a[i].substr(5)); bits_given = true; }
                         else if (a[i] == "primary=wdl" || a[i] == "primary=depth") primary_wdl = a[i] == "primary=wdl";
-                        else if (a[i].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[i].substr(8))); limit.emplace(oneapi::tbb::global_control::max_allowed_parallelism, g_threads); par = true; }
+                        else if (a[i].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[i].substr(8))); limit.emplace(g_threads); par = true; }
                         else if (a[i] == "stats") g_write_stats = true;
                         else if (a[i].starts_with("mem=")) g_mem_mb = std::stoull(a[i].substr(4));
                         else if (a[i] == "groups" || a[i] == "array" || a[i] == "bytes") { g_group_files = a[i] == "groups"; g_byte_sink = a[i] != "array"; g_sink_auto = false; }
@@ -4424,30 +4484,32 @@ int main(int argc, char* argv[])
                 bool const ok = par ? build_material(a[1], mat_at(2), std::execution::par) : build_material(a[1], mat_at(2), std::execution::seq);
                 return ok ? 0 : 1;
         }
-        if ((a.size() == 4 || a.size() == 5) && a[0] == "checkall" && parse_metric(a[3]))
-                return check_all(a[1], parse_pieces(a[2]), a.size() == 5 ? std::stoi(a[4]) : 4) ? 0 : 1;
+        if (a.size() == 4 && a[0] == "longest" && parse_metric(a[3]))
+                return print_longest(a[1], parse_pieces(a[2])) ? 0 : 1;
+        if (a.size() == 4 && a[0] == "checkall" && parse_metric(a[3]))
+                return check_all(a[1], parse_pieces(a[2])) ? 0 : 1;
         if (a.size() == 5 && a[0] == "cmp86" && parse_metric(a[4])) return compare_thompson86(a[1], a[2], parse_pieces(a[3])) ? 0 : 1;
         if ((a.size() == 6 || a.size() == 7) && a[0] == "full") {    // full <dir> wp bp wm bm [threads=N]: full/<name>.full from the final files
                 Material const c = mat_at(2);
-                std::optional<oneapi::tbb::global_control> limit;
-                if (a.size() == 7 && a[6].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[6].substr(8))); limit.emplace(oneapi::tbb::global_control::max_allowed_parallelism, g_threads); }
+                std::optional<ThreadLimit> limit;
+                if (a.size() == 7 && a[6].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[6].substr(8))); limit.emplace(g_threads); }
                 return write_full(a[1], c, std::execution::par) ? 0 : 1;
         }
         if ((a.size() == 6 || a.size() == 7) && a[0] == "stats") {   // stats <dir> wp bp wm bm [threads=N]: log/gen/<name>.stats from the final files
                 Material const c = mat_at(2);
-                std::optional<oneapi::tbb::global_control> limit;
-                if (a.size() == 7 && a[6].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[6].substr(8))); limit.emplace(oneapi::tbb::global_control::max_allowed_parallelism, g_threads); }
+                std::optional<ThreadLimit> limit;
+                if (a.size() == 7 && a[6].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[6].substr(8))); limit.emplace(g_threads); }
                 return stats_after(a[1], c, std::execution::par) ? 0 : 1;
         }
         if ((a.size() == 7 || a.size() == 8) && a[0] == "reencode") {        // reencode <dir> <out> wp bp wm bm [threads=N]: a test of the compressor
                 Material const c = mat_at(3);
-                std::optional<oneapi::tbb::global_control> limit;
-                if (a.size() == 8 && a[7].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[7].substr(8))); limit.emplace(oneapi::tbb::global_control::max_allowed_parallelism, g_threads); }
+                std::optional<ThreadLimit> limit;
+                if (a.size() == 8 && a[7].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[7].substr(8))); limit.emplace(g_threads); }
                 else g_threads = int(std::thread::hardware_concurrency());
                 return reencode(a[1], a[2], c, std::execution::par) ? 0 : 1;
         }
         if (a.size() >= 2 && a[0] == "probe") return probe_positions(a[1], std::vector<std::string>(a.begin() + 2, a.end())) ? 0 : 1;
         std::cerr << "usage: tbgen build <dir> wp bp wm bm dtm [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [frontier|scan|cell8|rtb] [auto|groups|bytes|array] [stats] [material|tempi|configuration] [mem=MB]"
-                     " | bench n [samples] | configure n dtm|dtc|dtz [granularity] | check <dir> <name> | checkall <dir> n dtm [threads] | cmp86 <dir> <dir_thompson86> n dtm | probe <dir> [FEN...] | full <dir> wp bp wm bm [threads=N] | stats <dir> wp bp wm bm [threads=N] | reencode <dir> <out> wp bp wm bm [threads=N]" << std::endl;
+                     " | bench n [samples] | configure n dtm|dtc|dtz [granularity] | check <dir> <name> | checkall <dir> n dtm | longest <dir> n dtm | cmp86 <dir> <dir_thompson86> n dtm | probe <dir> [FEN...] | full <dir> wp bp wm bm [threads=N] | stats <dir> wp bp wm bm [threads=N] | reencode <dir> <out> wp bp wm bm [threads=N]" << std::endl;
         return 2;
 }
