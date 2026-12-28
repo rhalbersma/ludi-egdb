@@ -56,16 +56,14 @@
 #
 # usage (from the root of the repo; pieces=6v6: at most 6 pieces a side, pieces=12: every material of up to 12 pieces):
 #   snakemake -s tbgen/Snakefile --cores 10 --keep-going --config engine=build/international-6x6-tbgen dir=data/international/6x6 pieces=6v6
-# policy=share (default): memory first, then cores. Every job claims its memory need; Snakemake runs as many side by
-# side as the budget and --cores allow. A job that claims the fraction f of the budget can have at most 1 / f jobs
-# of its size beside it, so it gets f of the cores as threads inside the job (at least 1): small materials run one per
-# core, a material that needs half the memory runs on half the cores, one that needs all of it on all of them. And the
-# critical path first: a material on the longest chain of the DAG (crit, crit_min below) runs on all cores whatever
-# its memory, since the run cannot finish before that chain does.
-# policy=auto: the largest materials (at least par_min positions; default 1 / (4 x
-# cores) of all the positions of the run, so only those at the end of the critical path) with std::execution::par on all
-# cores, alone; the rest seq on one core, as many side by side as --cores and the memory claims (--resources mem_mb=N)
-# allow. policy=fill: every job par, counted as one thread; policy=par or seq for all.
+# policy=auto (default): the cores first, then little memory. The large materials (at least par_min positions; default
+# 1 / (100 x cores) of the run) one at a time, each on all cores and with the whole budget, the start of the longest
+# chain first; the small ones on one core each, side by side. In 6v6 the large ones are nearly all the work, and with
+# one at a time only its inputs are in memory.
+# policy=share: the memory first. Every job claims its memory need; Snakemake runs as many side by side as the budget
+# and --cores allow, and a job that claims the fraction f of the budget gets f of the cores as threads (at least 1);
+# a material on the longest chain of the DAG (crit, crit_min below) runs on all cores whatever its memory.
+# policy=fill: every job par, counted as one thread; policy=par or seq for all.
 # stats=1 (the default; stats=0: none): a <name>.stats file per material in log/gen/ (positions per number of plies,
 # the longest win and loss with a position).
 
@@ -90,7 +88,7 @@ METRIC = 'dtm'                          # layout A: dtm (and the outcome from it
 if str(config.get('metric', 'dtm')) != 'dtm':
     raise ValueError(f"metric={config['metric']}: the probe files of layout A hold dtm only for now")
 D = BASE
-POLICY = config.get('policy', 'share')  # share: threads by the share of the memory budget (see sched)
+POLICY = config.get('policy', 'auto')   # auto: the large materials alone on all cores (see sched)
 BITS = str(config.get('bits', ''))      # the engine's cell: 8 (default; dtm needs it)
 ENGINE_OPTS = f'bits={BITS}' if BITS else ''
 SINK = config.get('sink', 'auto')          # the depth sink: auto (by the claim), groups (group files), bytes (8-bit, RAM), array (16-bit, RAM)
@@ -240,12 +238,10 @@ wildcard_constraints:
 
 
 def par_min():
-    # by default 1 / (4 cores) of all the positions of the run: only the few largest materials, at the end of the
-    # critical path, run alone on all cores; everything else runs on one core, as many side by side as cores and
-    # memory claims allow
+    # by default 1 / (100 cores) of all the positions of the run: a smaller job is over before its threads pay
     if PAR_MIN is not None:
         return float(PAR_MIN)
-    return sum(PLAN[name(m)]['positions'] for m in MATERIALS) / (4 * workflow.cores)
+    return sum(PLAN[name(m)]['positions'] for m in MATERIALS) / (100 * workflow.cores)
 
 
 def sched(n):
@@ -260,8 +256,14 @@ def sched(n):
     if POLICY == 'fill':
         return 1, 'par'
     if POLICY == 'par' or (POLICY == 'auto' and PLAN[n]['positions'] >= par_min()):
-        return workflow.cores, 'par'
+        return workflow.cores, (f'threads={workflow.cores}' if workflow.cores > 1 else 'seq')
     return 1, 'seq'
+
+
+def claim(n):
+    # the memory a job claims: its need, or the whole budget if it runs alone (it then has room to write its files' tables
+    # side by side)
+    return MEM if sched(n)[0] == workflow.cores else claim_mb(PLAN[n], MEM)
 
 
 def ver_done(n):
@@ -303,7 +305,7 @@ for _m in MATERIALS:
             input: [dtm_file(_n), wdl_file(_n), ver_done(_n)] + [dtm_file(name(d)) for d in deps(_m)]
             output: temp(full_file(_n))
             log: f'{D}/log/gen/{_n}.full.log'
-            resources: mem_mb=claim_mb(PLAN[_n], MEM)
+            resources: mem_mb=claim(_n)
             priority: PRIO[_n]
             threads: sched(_n)[0]
             params: m=args(_n), flat_mb=claim_mb(PLAN[_n], MEM) // 2       # the inputs decoded in memory: half the claim
@@ -314,7 +316,7 @@ for _m in MATERIALS:
         input: inputs(_m)
         output: [dtm_file(_n), wdl_file(_n)] + ([temp(full_file(_n))] if FULL else [])
         log: f'{D}/log/gen/{_n}.log'
-        resources: mem_mb=claim_mb(PLAN[_n], MEM)
+        resources: mem_mb=claim(_n)
         priority: PRIO[_n]
         threads: sched(_n)[0]
         params: m=args(_n), policy=sched(_n)[1], gran=GRAN[_n]
@@ -325,7 +327,7 @@ for _m in MATERIALS:
             input: [dtm_file(_n), wdl_file(_n)] + ([full_file(_n)] if FULL else []) + inputs(_m)
             output: ver_done(_n)
             log: f'{D}/log/ver/{_n}.log'
-            resources: mem_mb=claim_mb(PLAN[_n], MEM)
+            resources: mem_mb=claim(_n)
             priority: PRIO[_n]
             threads: sched(_n)[0]
             params: m=args(_n), policy=sched(_n)[1]

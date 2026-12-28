@@ -969,6 +969,7 @@ struct MemoryNeed {
         // index); only the group being solved holds its list, except with the group sink, which reads the finished
         // groups through their lists
         std::uint64_t meta(bool group_sink) const { return 128 * groups + 8 * (group_sink ? listed : max_listed); }
+        std::uint64_t table = 0;                                 // what compressing one sub-table needs
         std::uint64_t spare = 0;                                 // what writing the files needs more than the engine
         std::uint64_t rung0 = 0, rung1 = 0;                                             // bytes
 };

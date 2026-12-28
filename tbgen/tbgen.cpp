@@ -1451,11 +1451,11 @@ MemoryNeed memory_need(Material c)
         bool const whole = groups.size() == 1 && (groups[0].all || groups[0].configurations() == 1) && groups[0].P == mi.size;
         bool const lent = g_byte_sink && g_eng.bits == 8 && g_eng.ordered && whole && g_dual_index == 0 && (!one || one_table);
         std::uint64_t const engine = (lent ? 0 : (T * std::uint64_t(g_eng.bits) + 7) / 8) + T / 8 + (g_eng.bits == 2 ? T : 0);
-                // the probe files at the end, a sub-table at a time (rpvf::pair_wide): RePair's tables (96 MB) and a table of
+        // the probe files at the end, at least a sub-table at a time (rpvf::pair_wide): RePair's tables (96 MB) and a table of
         // 64 MB per thread, its sequence (a byte per position), the don't-care bits, the pages of the sub-table (at
         // most a byte per position). The full file's sub-tables come first, the same, without don't-care bits
-        std::uint64_t const writing = ((96 + 64 * std::uint64_t(std::max(1u, std::thread::hardware_concurrency()))) << 20) + mi.size
-                                      + std::uint64_t(sides(c)) * mi.size / 8 + mi.size;
+        m.table = ((96 + 64 * std::uint64_t(std::max(1u, std::thread::hardware_concurrency()))) << 20) + 2 * mi.size;
+        std::uint64_t const writing = m.table + std::uint64_t(sides(c)) * mi.size / 8;
         // the memory-mapped files count in the resident set as their pages are touched: the inputs (the probe files of
         // the materials the moves lead into) and, at rung 1, the group-order files of the material itself (read by the
         // lookups into earlier groups and by the final pass)
@@ -1559,6 +1559,7 @@ void write_stats(std::string const& dir, Material c, MatIndex const& mi, Value c
 // on the run's threads), then the files packed from them at once
 struct SubTables {
         std::array<std::vector<sl::Packed>, 4> t;               // the full file's depths, the .dtm, the .wdl, the full file's outcomes: per side to move (empty: not built)
+        bool together = false;                                  // built side by side, each on all the threads too; else one at a time
         int kept = -1;                                          // the only side of the .dtm built (-1: both)
         std::uint64_t left_out = 0;                             // the capture positions the .dtm and .wdl leave out (both sides)
 };
@@ -1704,12 +1705,15 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         if (g_write_stats) write_stats(dir, c, mi, [&](int s, std::uint64_t i) { return sink->at(s, i); }, policy);
         // the probe files, from the values in memory (as rtbgen compresses its tables before it exits): the full
         // file (for the gens and vers that read c, and c's own ver), then the sub-tables of the .dtm, White then Black to
-        // move, then the .wdl's, one at a time, each grammar on the run's threads in a byte per position; then the
-        // files. A line each in the log, as each sub-table is done
+        // move, then the .wdl's, each grammar on the run's threads in a byte per position; then the files. The sub-tables
+        // of the full file are built side by side, and then those of the probe files, where the claim has room for four:
+        // one alone does not keep every thread busy. A line each in the log, as each sub-table is done
         auto const tw = std::chrono::steady_clock::now();
         reset_peak_rss();
         SubTables st;
-        std::printf("%s writing: %d sub-tables, one at a time on %d threads (resident %s MB)\n", rtb::date_time().c_str(), 2 * sides(c), g_threads,
+        MemoryNeed const need = memory_need(c);
+        st.together = is_parallel_policy<ExecutionPolicy> && 3 * need.table <= input_room(need);
+        std::printf("%s writing: the sub-tables %s on %d threads (resident %s MB)\n", rtb::date_time().c_str(), st.together ? "side by side" : "one at a time", g_threads,
                     thousands(rss_bytes() >> 20).c_str());
         write_log_head();
         if (g_full) full_sub_tables(c, depths, policy, st);
@@ -2184,11 +2188,19 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
                 };
         };
         int const kd = captures ? 0 : 1, kw = captures ? 3 : 2;
-        sub_tables_of(c, kd, out, [&](int s) {
-                if (kd == 1 && out.kept >= 0 && s != out.kept) return;
-                sub_table(c, kd, s, source(s, 0, dterm), held[std::size_t(s)].left + held[std::size_t(s)].draws, dval, out);
-        });
-        sub_tables_of(c, kw, out, [&](int s) { sub_table(c, kw, s, source(s, 1, wterm), held[std::size_t(s)].left, wval, out); });
+        std::vector<std::pair<int, int>> tables;                // (kind, side to move)
+        for (int k : { kd, kw }) {
+                out.t[std::size_t(k)].resize(std::size_t(ns));
+                for (int s = 0; s < ns; ++s) if (k != 1 || out.kept < 0 || s == out.kept) tables.emplace_back(k, s);
+        }
+        auto const build = [&](std::pair<int, int> const& t) {
+                auto const [k, s] = t;
+                Held const& h = held[std::size_t(s)];
+                if (k == kd) sub_table(c, k, s, source(s, 0, dterm), h.left + h.draws, dval, out);
+                else sub_table(c, k, s, source(s, 1, wterm), h.left, wval, out);
+        };
+        if (out.together) std::for_each(policy, tables.begin(), tables.end(), build);
+        else std::ranges::for_each(tables, build);
 }
 
 template<class Depths, class ExecutionPolicy>

@@ -34,7 +34,7 @@ and `ver_<m>`, interleaved: a material's ver is scheduled as soon as its probe f
   the material in memory, reading the materials its moves lead into from their **full files**, compressed and mapped,
   nothing unpacked: the outcome of a move first, its depth only where it counts (of the winning moves if there are any, of
   the losing ones only if every move loses). At the end it writes, from the values still in memory, its own full file
-  and then its two **probe files**, which the search reads: one grammar at a time. The `.dtm` gets one side to move
+  and then its two **probe files**, which the search reads: the grammars side by side where the memory claim has room for four, else one at a time. The `.dtm` gets one side to move
   only, the one whose depths are the smaller in the full file; the `.wdl` has both. No checks inside.
 * **`tbver`** (`<toolchain>-tbver`, built from the same source with `-DEGDB_TBVER=1`) verifies one material in two
   steps. First its full file: every position of both sides, the capture positions too, against its moves, read from
@@ -88,7 +88,7 @@ that runs extend), and in the `.dtm` the draws and the sub-table of one side to 
 to move has a capture is the best of its captures, into smaller materials, recursively; any other is a read of the
 `.wdl`, and if it is not a draw one of the `.dtm`; a position of the side the `.dtm` lacks is found from its moves, which
 lead to the side it has. (`tbgen drop <dir> wp bp wm bm` drops the larger side of a `.dtm` with both, as `full=0` writes it.) The grammar is built in memory from
-the values in memory (`src/repair_vf.hpp`, `pair_wide`), one sub-table at a time on all the job's threads: the
+the values in memory (`src/repair_vf.hpp`, `pair_wide`), each sub-table on all the job's threads: the
 positions in a byte each while the symbols fit in one (in place in 16 bits beyond), cut into a part per thread at
 places no chosen pair crosses, the pair counts kept up to date by what each pass changes, and the pairs in buckets by
 the binary order of their count, so that a pass chooses its batch from the two highest. The grammar is that of the
@@ -189,7 +189,7 @@ window with reductions, a direction (forward or retrograde) chosen per sweep, ov
 * `EGDB_RTB_WINDOW=k` forces a small window, `EGDB_RTB_DIR=retro|forward|auto` the direction.
 * `tbprobe <dir> [FEN...|-]` (`<toolchain>-tbprobe`, a program of its own as tbver; `tbgen probe` does the same): the
   value of positions and of their moves from a store's probe files; `-` reads the FENs from stdin, one per line.
-* `tbgen/Snakefile` drives a whole run: memory first, then cores (`policy=share`), the critical path on all cores,
+* `tbgen/Snakefile` drives a whole run: the large materials one at a time on all cores, the small ones side by side (`policy=auto`),
   and `granularity=auto`: a material is cut into finer groups only if it does not fit the budget whole.
 
 ## rtbgen's sweeps (`rtb`) and the WDL loops (`wdl3`, `wdl2`)

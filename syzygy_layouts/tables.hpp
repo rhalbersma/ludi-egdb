@@ -1007,8 +1007,17 @@ Packed build(Source const& S, std::string const& variant)
                 lines.push_back(cur);
                 cur = Line{};
         };
+        // per symbol its Huffman code and the code's length (0: none)
+        std::vector<std::uint32_t> code_length;
+        std::vector<std::uint64_t> code;
+        if constexpr (L::W == 0) {
+                for (unsigned s = 0; s < g.len.size(); ++s) {
+                        code_length.push_back(S.h.has_code(s) ? std::uint32_t(S.h.length(s)) : 0);
+                        code.push_back(code_length[s] != 0 ? S.h.code(s, int(code_length[s])) : 0);
+                }
+        }
         auto const put = [&](unsigned s) {
-                std::uint32_t const bits = L::W ? std::uint32_t(L::W) : std::uint32_t(S.h.length(s));
+                std::uint32_t const bits = L::W ? std::uint32_t(L::W) : code_length[s];
                 bool const full = L::W ? cur.n == L::CODES : cur.bits + bits > 8 * L::C;
                 if (cur.n != 0 && (full || std::size_t(cur.pos) + g.len[s] > L::LINE_CAP)) close();
                 if (g.len[s] > L::LINE_CAP) { std::fprintf(stderr, "a symbol of %u positions does not fit a line\n", g.len[s]); std::exit(1); }
@@ -1019,9 +1028,18 @@ Packed build(Source const& S, std::string const& variant)
                         w = std::uint16_t(w | s << (at % 8));
                         std::memcpy(cur.b.data() + at / 8, &w, 2);
                 } else {
-                        std::uint64_t const cw = S.h.code(s, int(bits));
-                        for (std::uint32_t k = 0; k < bits; ++k)
-                                if (cw >> (bits - 1 - k) & 1) cur.b[(cur.bits + k) / 8] |= std::uint8_t(0x80u >> ((cur.bits + k) % 8));
+                        // the code's bits, the first the highest of its byte: into the 64 bits at its first word, the rest
+                        // into the next
+                        std::uint64_t const cw = code[s];
+                        std::uint32_t const at = cur.bits / 64, used = cur.bits % 64, room = 64 - used;
+                        auto const add = [&](std::uint32_t word, std::uint64_t v) {
+                                std::uint64_t w;
+                                std::memcpy(&w, cur.b.data() + 8 * word, 8);
+                                w |= std::endian::native == std::endian::little ? std::byteswap(v) : v;
+                                std::memcpy(cur.b.data() + 8 * word, &w, 8);
+                        };
+                        if (bits <= room) add(at, cw << (room - bits));
+                        else { add(at, cw >> (bits - room)); add(at + 1, cw << (64 - (bits - room))); }
                 }
                 cur.bits += bits; cur.pos += g.len[s]; ++cur.n;
                 ++st.symbols;
@@ -1032,7 +1050,7 @@ Packed build(Source const& S, std::string const& variant)
                 while (!stack.empty()) {
                         unsigned const s = stack.back();
                         stack.pop_back();
-                        bool const coded = L::W != 0 || S.h.has_code(s);       // b: a symbol that occurs only inside others has no Huffman code
+                        bool const coded = L::W != 0 || code_length[s] != 0;       // b: a symbol that occurs only inside others has no Huffman code
                         if (!coded && g.len[s] == 1) { std::fprintf(stderr, "%s: a value without a Huffman code\n", S.id().c_str()); std::exit(1); }
                         if (coded) {
                                 put(s);
