@@ -56,7 +56,13 @@ namespace {
 #ifndef EGDB_LAKE
 #define EGDB_LAKE
 #endif
-constexpr auto GAME = ludi::dctl::variants::EGDB_VARIANT;
+constexpr auto GAME = [] {
+        auto game = ludi::dctl::variants::EGDB_VARIANT;
+#ifdef EGDB_MAX_STREAK
+        game.rules.max_same_king_move = EGDB_MAX_STREAK;        // another limit on the moves in a row of one king, 0: none
+#endif
+        return game;
+}();
 constexpr std::string_view GAME_NAME = EGDB_TEXT(EGDB_VARIANT);
 
 // A board of w by h without the squares of a list such as "h8,j10".
@@ -211,10 +217,37 @@ void init_tables()
 constexpr bitboard PROMO_WHITE = row_squares(0);                             // the top row: White promotes there
 constexpr bitboard PROMO_BLACK = row_squares(BOARD_H - 1);                   // the bottom row: Black promotes there
 
+// How often a side with kings and men may move the same king in a row (Frisian draughts, article 17: 3), until it captures
+// or moves another piece; 0: no limit
+constexpr int MAX_STREAK = GAME.rules.max_same_king_move;
+
+// Per side the king it moved last and how often in a row; no moves: nothing counted, with the first square, so that equal
+// positions compare equal. Without a limit nothing is kept
+class Streaks {
+        std::array<std::uint8_t, 2> king_{}, moves_{};
+
+public:
+        bool operator==(Streaks const&) const = default;
+        int king(int side) const { return king_[std::size_t(side)]; }
+        int moves(int side) const { return moves_[std::size_t(side)]; }
+        void set(int side, int king, int moves)
+        {
+                king_[std::size_t(side)] = std::uint8_t(moves == 0 ? 0 : king);
+                moves_[std::size_t(side)] = std::uint8_t(moves);
+        }
+};
+struct NoStreaks {
+        bool operator==(NoStreaks const&) const = default;
+        static int king(int) { return 0; }
+        static int moves(int) { return 0; }
+        static void set(int, int, int) {}
+};
+
 struct Pos {
         bitboard m[2]{};        // men   [0] = white, [1] = black
         bitboard k[2]{};        // kings
         int stm = 0;            // 0 = white to move, 1 = black to move
+        [[no_unique_address]] std::conditional_t<MAX_STREAK != 0, Streaks, NoStreaks> streak{};
 
         bitboard occ() const { return m[0] | m[1] | k[0] | k[1]; }
         bool operator==(Pos const&) const = default;
@@ -263,6 +296,7 @@ Pos mirror(Pos const& p)
         q.m[0] = flip(p.m[1]); q.m[1] = flip(p.m[0]);
         q.k[0] = flip(p.k[1]); q.k[1] = flip(p.k[0]);
         q.stm = 1 - p.stm;
+        for (int s : { 0, 1 }) q.streak.set(s, MIRROR_SQ[std::size_t(p.streak.king(1 - s))], p.streak.moves(1 - s));
         return q;
 }
 
@@ -492,11 +526,17 @@ bool parse_fen(std::string const& fen, Pos& p)
                         if (i < 0 || i >= PDN_SIZE || GEO.dense[std::size_t(i)] < 0) return false;
                         int const sq = GEO.dense[std::size_t(i)];
                         (king ? p.k[side] : p.m[side]).insert(std::size_t(sq));
+                        if (auto const mark = item.find('^'); mark != std::string::npos) {     // K46^2: this king has just moved twice in a row
+                                int const n = std::stoi(item.substr(mark + 1));
+                                if (!king || n < 1 || n > MAX_STREAK || p.streak.moves(side) != 0) return false;
+                                p.streak.set(side, sq, n);
+                        }
                 }
                 i = j;
         }
         // men on their own promotion row are illegal
         if (!(p.m[0] & PROMO_WHITE).empty() || !(p.m[1] & PROMO_BLACK).empty()) return false;
+        for (int side : { 0, 1 }) if (p.streak.moves(side) != 0 && p.m[side].empty()) return false;      // kings alone are not counted
         return true;
 }
 
@@ -513,6 +553,7 @@ std::string fen_of(Pos const& p)
                         first = false;
                         if (k) s += 'K';
                         s += std::to_string(pdn_number(sq));
+                        if (int const n = p.streak.moves(side); k && n != 0 && p.streak.king(side) == sq) s += '^' + std::to_string(n);
                 }
         }
         return s;

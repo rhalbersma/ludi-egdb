@@ -85,14 +85,30 @@ inline constexpr auto BLOCK_SQUARES = [] {      // the squares of each block
         }
 }
 
-[[gnu::always_inline]] inline State to_state(Pos const& p)
+constexpr ludi::dctl::color color_of(int side) { return side == 0 ? ludi::dctl::color::white : ludi::dctl::color::black; }
+
+// The position alone, nothing counted.
+[[gnu::always_inline]] inline State to_placement(Pos const& p)
 {
-        return State(State::position_type(to_set(p.m[1]), to_set(p.m[0]), to_set(p.k[1]), to_set(p.k[0])), p.stm == 0 ? ludi::dctl::color::white : ludi::dctl::color::black);
+        return State(State::position_type(to_set(p.m[1]), to_set(p.m[0]), to_set(p.k[1]), to_set(p.k[0])), color_of(p.stm));
 }
 
-// The move of an action, with its successor.
-template<class Action>
-[[gnu::always_inline]] inline Move to_move(Pos const& p, Action const& a)
+[[gnu::always_inline]] inline State to_state(Pos const& p)
+{
+        return [&]<class S>(S const& s) {
+                if constexpr (MAX_STREAK == 0) return s;
+                else {
+                        auto pushed = s.pushed_king();
+                        for (int const side : { 0, 1 })
+                                if (int const n = p.streak.moves(side); n != 0) pushed.set(color_of(side), SQUARE_OF[std::size_t(p.streak.king(side))], n);
+                        return S(s.position(), s.to_move(), pushed);
+                }
+        }(to_placement(p));
+}
+
+// The move of an action of p, whose state is s, with its successor.
+template<class S, class Action>
+[[gnu::always_inline]] inline Move to_move(Pos const& p, S const& s, Action const& a)
 {
         bitboard const from = to_dense(Set(a.from())), to = to_dense(Set(a.dest()));
         Move mv{ int(from.front()), int(to.front()), {}, p };
@@ -102,6 +118,12 @@ template<class Action>
         else { q.m[us] -= from; (a.is_promotion() ? q.k[us] : q.m[us]) |= to; }
         if (a.is_jump()) { mv.captured = to_dense(a.captured_pieces()); q.m[them] -= mv.captured; q.k[them] -= mv.captured; }
         q.stm = them;
+        if constexpr (MAX_STREAK != 0) {
+                S next = s;
+                next.make(a);
+                auto const& pushed = next.pushed_king();
+                for (int const side : { 0, 1 }) q.streak.set(side, DENSE_OF_SQUARE[std::size_t(pushed.square(color_of(side)))], pushed.count(color_of(side)));
+        }
         return mv;
 }
 
@@ -110,7 +132,7 @@ template<class F>
 bool for_each_move(Pos const& p, F&& f)
 {
         State const s = to_state(p);
-        auto const visit = [&](auto const& a) { return f(to_move(p, a)); };
+        auto const visit = [&](auto const& a) { return f(to_move(p, s, a)); };
         if (!Captures::empty(s)) return Captures::all_of(s, visit);
         return Promotions::all_of(s, visit) && ManMoves::all_of(s, visit) && KingMoves::all_of(s, visit);
 }
@@ -134,7 +156,7 @@ template<class F>
 [[gnu::always_inline]] inline Kinds for_each_exit(Pos const& p, bool men_inside, F&& f)
 {
         State const s = to_state(p);
-        auto const visit = [&](auto const& a) { f(to_move(p, a)); return true; };
+        auto const visit = [&](auto const& a) { f(to_move(p, s, a)); return true; };
         if (!Captures::empty(s)) { static_cast<void>(Captures::all_of(s, visit)); return { true, false }; }        // compulsory, and every one leaves the group
         Kinds k{ false, !KingMoves::empty(s) };
         static_cast<void>(Promotions::all_of(s, [&](auto const& a) { k.any = true; return visit(a); }));
@@ -156,11 +178,28 @@ template<class F>
         State const s = to_state(p);
         int const us = p.stm, them = 1 - us;
         KingMoveIndex const king_index(g, p, gp, us, them);
-        return KingMoves::all_of(s, [&](auto const& a) { return f(king_index(change(a))); }) &&
+        // the last digits of the index: the king that moves is counted if there are men too, the other side stays as it was
+        [[maybe_unused]] std::uint64_t const S = g.mi->states(), theirs = g.mi->streak_state(p, them);
+        auto const after = [&](auto const& a) -> std::uint64_t {
+                bitboard const moved = change(a);
+                if constexpr (MAX_STREAK == 0) return king_index(moved);
+                else {
+                        std::uint64_t ours = 0;
+                        if (!p.m[us].empty()) {
+                                bitboard const now = p.k[us] ^ moved;
+                                int const from = int((moved & p.k[us]).front()), to = int((moved & now).front());
+                                int const n = p.streak.moves(us);
+                                ours = MatIndex::streak_state(now, to, n != 0 && p.streak.king(us) == from ? n + 1 : 1);
+                        }
+                        return king_index(moved) * S + (us == 0 ? g.mi->digits(g.dual(them), ours, theirs) : g.mi->digits(g.dual(them), theirs, ours));
+                }
+        };
+        return KingMoves::all_of(s, [&](auto const& a) { return f(after(a)); }) &&
                (!men_inside || ManMoves::all_of(s, [&](auto const& a) {
                        Pos q = p;
                        q.m[us] ^= change(a);
                        q.stm = them;
+                       q.streak.set(us, 0, 0);
                        return f(g.index(q));
                }));
 }
@@ -170,28 +209,59 @@ template<class F>
 void for_each_quiet_exit(Pos const& p, bool men_inside, F&& f)
 {
         State const s = to_state(p);
-        auto const visit = [&](auto const& a) { f(to_move(p, a)); return true; };
+        auto const visit = [&](auto const& a) { f(to_move(p, s, a)); return true; };
         static_cast<void>(Promotions::all_of(s, visit));
         if (!men_inside) static_cast<void>(ManMoves::all_of(s, visit));
 }
 
 // The index of every position from which a king move, or a man move if those stay inside, leads to q at index gq. That
-// position may have a capture, and then the move was not legal: the caller knows it as decided.
+// position may have a capture, and then the move was not legal: the caller knows it as decided. With a limit on the moves in a
+// row of one king, a move back has several positions before it. After the n-th move in a row of a king, n > 1, its (n - 1)-th.
+// After its first, nothing counted or any other king after any number of moves. After a man move, for which nothing is
+// counted, every state. The other side stays as it is.
 template<class F>
 [[gnu::always_inline]] inline void for_each_predecessor_inside(Group const& g, Pos const& q, std::uint64_t gq, bool men_inside, F&& f)
 {
         int const mover = 1 - q.stm;
         KingMoveIndex const king_index(g, q, gq, mover, mover);
-        static_cast<void>(Predecessors::all_of(to_state(q), [&](auto const& a) {
-                if (a.is_with_king()) f(king_index(change(a)));
-                else if (men_inside) {
-                        Pos p = q;
-                        p.m[mover] ^= change(a);
-                        p.stm = mover;
-                        f(g.index(p));
-                }
-                return true;
-        }));
+        if constexpr (MAX_STREAK == 0)
+                static_cast<void>(Predecessors::all_of(to_state(q), [&](auto const& a) {
+                        if (a.is_with_king()) f(king_index(change(a)));
+                        else if (men_inside) {
+                                Pos p = q;
+                                p.m[mover] ^= change(a);
+                                p.stm = mover;
+                                f(g.index(p));
+                        }
+                        return true;
+                }));
+        else {
+                bool const counted = !q.m[mover].empty(), dual = g.dual(mover);
+                int const n = q.streak.moves(mover), last = q.streak.king(mover);
+                std::uint64_t const S = g.mi->states(), theirs = g.mi->streak_state(q, 1 - mover), all = g.mi->streaks[std::size_t(mover)];
+                auto const visit = [&](std::uint64_t first, std::uint64_t ours) { f(first + (mover == 0 ? g.mi->digits(dual, ours, theirs) : g.mi->digits(dual, theirs, ours))); };
+                static_cast<void>(Predecessors::all_of(to_placement(q), [&](auto const& a) {
+                        bitboard const moved = change(a);
+                        if (a.is_with_king()) {
+                                bitboard const before = q.k[mover] ^ moved;
+                                if (!counted) { visit(king_index(moved) * S, 0); return true; }
+                                if (n == 0 || !moved.contains(std::size_t(last)) || !q.k[mover].contains(std::size_t(last))) return true;
+                                std::uint64_t const first = king_index(moved) * S;
+                                int const from = int((moved & before).front());
+                                if (n > 1) { visit(first, MatIndex::streak_state(before, from, n - 1)); return true; }
+                                std::uint64_t const own = MatIndex::streak_state(before, from, 1);
+                                for (std::uint64_t x = 0; x < all; ++x) if (x < own || x >= own + std::uint64_t(MAX_STREAK)) visit(first, x);
+                        }
+                        else if (men_inside && n == 0) {
+                                Pos p = q;
+                                p.m[mover] ^= moved;
+                                p.stm = mover;
+                                std::uint64_t const at = g.index(p);
+                                for (std::uint64_t x = 0; x < all; ++x) visit(at - at % S, x);
+                        }
+                        return true;
+                }));
+        }
 }
 
 } // namespace ludi_moves

@@ -187,14 +187,33 @@ their own. The builder reads it from the variant in Ludi-dctl (`draws.endgames`)
   order is that of what a side prefers, and the engine, its windows and its waiting lists need nothing else.
 * The commands show the plies without the 1,000, as `cursed win in 19 plies`; `serve` gives such a position as a draw. The
   `.stats` file counts the cursed wins under `wins` and the blessed losses under `losses`, and lists them on lines of their own.
-* The tag has the rule (`frisian 10x10 dt3 2v1:7`), and files without it are refused.
+* The tag names both rules of the king as F(K,R), 7 moves to win and 3 in a row for the same king (below): `frisian 10x10 dt3 F(7,3)`.
+  Files of other rules are refused.
 
-On 10x10 with up to 4 pieces 329,314 of the 49,554,180 positions are cursed or blessed, the same ones in the three metrics.
+## The 3 moves in a row of a king in Frisian draughts
 
-**Not in the databases yet:** a player with men and kings may move the same king at most 3 times in a row, until a capture or a move of another
-piece (article 17). The state of Ludi-dctl has that count, but the index here has not, so the values are those of the game
-without this rule. That matters: on 10x10 with 3 pieces 39,823 of the 819,580 positions, with nothing counted yet, are won or lost here and drawn
-under the rule. With the count, a player with n kings and at least a man has 1 + 3n states per position.
+A player with kings and men may move the same king at most 3 times in a row, until a capture, also by that king, or a move of
+another piece (article 17). The moves that are left belong to the position, so they are in the index. A player with n kings
+and at least a man has 1 + 3n states per placement of the pieces: nothing counted, or one of the kings after 1, 2 or 3 moves in a row. Any
+other player has one. King and man against king and man has 4 x 4 states per placement: 71,650,560 positions per side to move.
+
+* The states are the last digits of the index, those of the side to move after the other's. The limit is the variant's in Ludi-dctl
+  (`rules.max_same_king_move`); `-DEGDB_MAX_STREAK=R` builds the program for another one, 0 for none. A game without the rule has no such digits, and its files are
+  what they were.
+* The moves with their counts come from Ludi-dctl. A move back has several positions before it: after the 2nd or 3rd move in a row
+  of a king the count one lower, after its 1st nothing counted or any other king after any number of moves, and after a man
+  move every state. The sweeps go by depth, so the states need no order of their own.
+* In a FEN `K46^2` is a king that has just moved twice in a row, as in Ludi-dctl.
+
+On 10x10 king and man against king and man is won for the side to move in 38,543,192 positions, lost in 6,590,739 and drawn in
+26,516,629, as an independent database has it. The draws include 373,407 cursed wins and 127,458 blessed losses. The ending of H. Walinga's book,
+`W:WK46,28:BK43`, is a draw. By K moves to win for two kings against one and R in a row for a king (C: cursed win, in plies):
+
+| K | R = 1 to 5 | R = 6 and more |
+|---|---|---|
+| 7 and more | D | W39 |
+| 6 | D | W41 |
+| 1 to 5 | D | C39 |
 
 **The pieces of a run.** `12` names every material of at most 12 pieces, `6v6` every material of at most 6 pieces
 against at most 6: `tbgen plan 6v6 dtm`, `pieces=6v6` for the Snakefile. A game that starts with 6 men a side never

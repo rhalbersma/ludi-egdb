@@ -192,6 +192,10 @@ struct MatIndex {
         // per black-men rank its first men index, and the white king placements over what the black kings leave
         std::vector<std::uint64_t> offd;
         std::uint64_t nkd2 = 0;
+        // The moves in a row of one king (MAX_STREAK): a side with kings and men has a state 0, nothing counted, and
+        // 1 + MAX_STREAK r + (n - 1) for its king of rank r after n moves; any other side only 0. The states of both sides
+        // are the last digits of the index, those of the side to move after the other's in the dual order as well
+        std::array<std::uint64_t, 2> streaks{ 1, 1 };
 
         explicit MatIndex(Material m)
         :
@@ -216,10 +220,59 @@ struct MatIndex {
                         md += CC[(DOM_WM - unrank_in(r, m.bm, DOM_BM)).size()][std::size_t(m.wm)];
                 }
                 offd[sbm] = md;
-                size = men * nk1 * nk2;
+                if (MAX_STREAK != 0) {
+                        if (m.wm != 0) streaks[0] += std::uint64_t(MAX_STREAK * m.wk);
+                        if (m.bm != 0) streaks[1] += std::uint64_t(MAX_STREAK * m.bk);
+                }
+                size = men * kings();
         }
 
-        std::uint64_t kings() const { return nk1 * nk2; }      // K: king placements per configuration
+        std::uint64_t states() const { if constexpr (MAX_STREAK == 0) return 1; else return streaks[0] * streaks[1]; }  // per placement
+        std::uint64_t placements() const { return nk1 * nk2; }          // king placements per configuration
+        std::uint64_t kings() const { return placements() * states(); } // K: positions per configuration
+
+        // the state of a side whose king on square sq has moved n times in a row
+        static std::uint64_t streak_state(bitboard const& kings, int sq, int n)
+        {
+                std::uint64_t rank = 0;
+                for (auto const k : kings) { if (int(k) == sq) break; ++rank; }
+                return 1 + std::uint64_t(MAX_STREAK) * rank + std::uint64_t(n - 1);
+        }
+        static std::uint64_t streak_state(Pos const& p, int side)
+        {
+                int const n = p.streak.moves(side);
+                return n == 0 ? 0 : streak_state(p.k[side], p.streak.king(side), n);
+        }
+        // the last digits of an index from the states of White and Black
+        std::uint64_t digits(bool dual, std::uint64_t white, std::uint64_t black) const { return dual ? black * streaks[0] + white : white * streaks[1] + black; }
+        std::uint64_t with_states(std::uint64_t placement, bool dual, Pos const& p) const
+        {
+                if constexpr (MAX_STREAK == 0) return placement;
+                else return placement * states() + digits(dual, streak_state(p, 0), streak_state(p, 1));
+        }
+        void set_states(std::uint64_t d, bool dual, Pos& p) const
+        {
+                if constexpr (MAX_STREAK != 0) {
+                        std::uint64_t const last = streaks[dual ? 0 : 1];
+                        std::array<std::uint64_t, 2> x{ d / last, d % last };
+                        if (dual) std::swap(x[0], x[1]);
+                        p.streak = {};
+                        for (int side : { 0, 1 }) {
+                                std::uint64_t const state = x[std::size_t(side)];
+                                if (state == 0) continue;
+                                auto const king = std::ranges::next(p.k[side].begin(), std::ptrdiff_t((state - 1) / std::uint64_t(MAX_STREAK)));
+                                p.streak.set(side, int(*king), int((state - 1) % std::uint64_t(MAX_STREAK)) + 1);
+                        }
+                }
+        }
+        // the index of a position: its configuration and king placement, and the states of its kings
+        std::uint64_t index_in(bool dual, Pos const& p) const
+        {
+                bitboard const free = FULL - p.m[0] - p.m[1];
+                std::uint64_t const at = dual ? men_index_dual(p.m[0], p.m[1]) * placements() + king_index_dual(free, p.k[0], p.k[1])
+                                              : men_index(p.m[0], p.m[1]) * placements() + king_index(free, p.k[0], p.k[1]);
+                return with_states(at, dual, p);
+        }
 
         // (needs the squares in row order from the top, White's promotion row first: the static_assert above)
         // the men index: the white men's rank, then the black men's rank among the free squares, counted down from the end
@@ -232,7 +285,7 @@ struct MatIndex {
                 return off[rw + 1] - 1 - rank_in(bm, DOM_BM - wm);
         }
 
-        std::uint64_t king_index(Pos const& p) const { return king_index(FULL - p.m[0] - p.m[1], p.k[0], p.k[1]); }
+        std::uint64_t king_index(Pos const& p) const { return with_states(king_index(FULL - p.m[0] - p.m[1], p.k[0], p.k[1]), false, p); }
         std::uint64_t king_index(bitboard const& free, bitboard const& wk, bitboard const& bk) const
         {
                 return rank_in(wk, free) * nk2 + rank_in(bk, free - wk);
@@ -283,14 +336,36 @@ struct MatIndex {
                 }
         }
 
+        // f(i, p) for the positions p of the indices i in [lo, hi) from the king placements: every state of the kings in turn
+        template<class Placements, class F>
+        void for_each_state(std::uint64_t lo, std::uint64_t hi, bool dual, Placements const& each, F const& f) const
+        {
+                if constexpr (MAX_STREAK == 0) each(lo, hi, f);
+                else {
+                        std::uint64_t const S = states();
+                        each(lo / S, (hi + S - 1) / S, [&](std::uint64_t at, Pos const& placed) {
+                                Pos p = placed;
+                                for (std::uint64_t i = std::max(lo, at * S), end = std::min(hi, (at + 1) * S); i < end; ++i) {
+                                        set_states(i - at * S, dual, p);
+                                        f(i, std::as_const(p));
+                                }
+                        });
+                }
+        }
+
         // f(i, p) for the positions p of the indices i in [lo, hi), in order, with side stm to move; men(u) is the men index
         // of the u-th configuration
         template<class Men, class F>
         void for_each_position(std::uint64_t lo, std::uint64_t hi, int stm, Men const& men, F const& f) const
         {
+                for_each_state(lo, hi, false, [&](std::uint64_t a, std::uint64_t b, auto const& g) { for_each_placement(a, b, stm, men, g); }, f);
+        }
+        template<class Men, class F>
+        void for_each_placement(std::uint64_t lo, std::uint64_t hi, int stm, Men const& men, F const& f) const
+        {
                 Pos p;
                 p.stm = stm;
-                for (std::uint64_t i = lo, K = kings(); i < hi;) {
+                for (std::uint64_t i = lo, K = placements(); i < hi;) {
                         std::uint64_t const u = i / K, first = u * K, last = std::min(hi, first + K);
                         place_men(men(u), p);
                         for_each_king_placement(p, i - first, last - first, [&](std::uint64_t ki) { f(first + ki, std::as_const(p)); });
@@ -300,18 +375,18 @@ struct MatIndex {
         template<class F>
         void for_each_position(std::uint64_t lo, std::uint64_t hi, int stm, F const& f) const
         {
-                if (dual_side(stm)) for_each_dual_position(lo, hi, stm, f);
+                if (dual_side(stm)) for_each_state(lo, hi, true, [&](std::uint64_t a, std::uint64_t b, auto const& g) { for_each_dual_placement(a, b, stm, g); }, f);
                 else for_each_position(lo, hi, stm, std::identity(), f);
         }
 
         // the same in the dual order: Black's kings are placed once per nkd2 placements of White's
         template<class F>
-        void for_each_dual_position(std::uint64_t lo, std::uint64_t hi, int stm, F const& f) const
+        void for_each_dual_placement(std::uint64_t lo, std::uint64_t hi, int stm, F const& f) const
         {
                 Pos p;
                 for (std::uint64_t i = lo; i < hi;) {
-                        std::uint64_t const first = i - i % kings() % nkd2, last = std::min(hi, first + nkd2);
-                        place_dual(first / kings(), first % kings(), stm, p);
+                        std::uint64_t const first = i - i % placements() % nkd2, last = std::min(hi, first + nkd2);
+                        place_dual(first / placements(), first % placements(), stm, p);
                         bitboard const left = FULL - p.m[0] - p.m[1] - p.k[1];
                         for (; i < last; ++i) {
                                 p.k[0] = unrank_in(i - first, c.wk, left);
@@ -332,15 +407,21 @@ struct MatIndex {
 
         std::uint64_t index(Pos const& p) const
         {
-                if (dual_side(p.stm)) return men_index_dual(p.m[0], p.m[1]) * kings() + king_index_dual(FULL - p.m[0] - p.m[1], p.k[0], p.k[1]);
-                return men_index(p.m[0], p.m[1]) * kings() + king_index(p);
+                return index_in(dual_side(p.stm), p);
+        }
+
+        // the position of configuration mi and its k-th king placement and states, in either order
+        void place_state(bool dual, std::uint64_t mi, std::uint64_t k, int stm, Pos& p) const
+        {
+                if (dual) place_dual(mi, k / states(), stm, p);
+                else place(mi, k / states(), stm, p);
+                set_states(k % states(), dual, p);
         }
 
         // the position of an index
         void pos(std::uint64_t i, int stm, Pos& p) const
         {
-                if (dual_side(stm)) place_dual(i / kings(), i % kings(), stm, p);
-                else place(i / kings(), i % kings(), stm, p);
+                place_state(dual_side(stm), i / kings(), i % kings(), stm, p);
         }
 };
 
@@ -488,17 +569,16 @@ struct Group {
 
         std::uint64_t index(Pos const& p) const
         {
-                if (dual(p.stm)) return mi->men_index_dual(p.m[0], p.m[1]) * K + mi->king_index_dual(FULL - p.m[0] - p.m[1], p.k[0], p.k[1]);
+                if (all) return mi->index_in(dual(p.stm), p);
                 std::uint64_t const m = mi->men_index(p.m[0], p.m[1]);
-                std::uint64_t const u = all ? m : std::uint64_t(std::ranges::lower_bound(men, m) - men.begin());
+                std::uint64_t const u = std::uint64_t(std::ranges::lower_bound(men, m) - men.begin());
                 return u * K + mi->king_index(p);
         }
 
         Pos pos(std::uint64_t g, int stm) const
         {
                 Pos p;
-                if (dual(stm)) mi->place_dual(g / K, g % K, stm, p);
-                else mi->place(all ? g / K : men[g / K], g % K, stm, p);
+                mi->place_state(dual(stm), all ? g / K : men[g / K], g % K, stm, p);
                 return p;
         }
 
@@ -557,8 +637,8 @@ struct Group {
         }
 };
 
-// The local indices, numbered for side `to`, of the positions that differ from p (at local index gp) by one move of one of
-// mover's kings. The men stay, so what does not depend on the move is computed once: for a king of the low-order set all
+// The local indices, numbered for side `to`, of the king placements that differ from that of p (at local index gp) by one move of
+// one of mover's kings (without a limit on the moves in a row: of the positions). The men stay, so what does not depend on the move is computed once: for a king of the low-order set all
 // but its own rank, else the configuration's part (see king_moved)
 class KingMoveIndex {
         Group const& g_;
@@ -573,11 +653,13 @@ public:
                 : g_(g), k_{ p.k[0], p.k[1] }, mover_(mover), dual_(g.dual(to)), low_(g.dual(p.stm) == dual_ && mover == (dual_ ? 0 : 1)),
                   domain_(FULL - p.m[0] - p.m[1])
         {
+                gp /= g.mi->states();
+                std::uint64_t const K = g.K / g.mi->states();
                 if (low_) {
                         domain_ -= p.k[1 - mover];
                         base_ = gp - gp % (dual_ ? g.mi->nkd2 : g.mi->nk2);
-                } else if (g.dual(p.stm) == dual_) base_ = gp - gp % g.K;
-                else base_ = (dual_ ? g.mi->men_index_dual(p.m[0], p.m[1]) : g.mi->men_index(p.m[0], p.m[1])) * g.K;
+                } else if (g.dual(p.stm) == dual_) base_ = gp - gp % K;
+                else base_ = (dual_ ? g.mi->men_index_dual(p.m[0], p.m[1]) : g.mi->men_index(p.m[0], p.m[1])) * K;
         }
         // change: the square a king leaves and the one it reaches
         std::uint64_t operator()(bitboard const& change) const

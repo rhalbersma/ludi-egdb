@@ -11,6 +11,8 @@
 #include "materials_6x6.hpp"
 #include "old_moves.hpp"
 
+static_assert(MAX_STREAK == 0, "the earlier move generator does not count the moves of a king: -DEGDB_MAX_STREAK=0 builds the game without that rule");
+
 // the positions of the group from which a move inside the group leads to q (at local index gq), by their local index:
 // king unmoves from the ray attacks on padded bitboards (a king on t came from a square it reaches over empty squares;
 // one square with short kings: English checkers, egdb_6x6's LONG_KINGS), their indices by the index update; and in a

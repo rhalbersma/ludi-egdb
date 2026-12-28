@@ -2744,13 +2744,14 @@ std::string rules_name()
 // (dep, dt3 and wd2: the side to move last in both tables, and the .dtm in half codes; the files tagged full, dtm and wdl had
 // both tables in the order of Black to move)
 // (of a dtz store dtzK, wdlK and depwK, e.g. wdl25 for international draughts, and wdl0 without a rule: a file of another
-// K is refused)
+// K is refused. So of Frisian draughts F(K,R): two kings have K moves to win against one, and the same king R moves in a row;
+// "-": no limit)
 std::string probe_tag(int kind)
 {
         static constexpr std::array dtm{ "dep", "dt3", "wd2" };
         std::string const what = g_metric == Metric::dtz ? std::format("{}{}", kind == DEPTH ? "dtz" : kind == WDL ? "wdl" : "depw", RULE_MOVES)
                                  : g_metric == Metric::dtc ? kind == DEP ? "depwc" : file_kind(kind) : std::string(dtm[std::size_t(kind)]);
-        return rules_name() + " " + board_name() + " " + what + (LONE_KING_RULE ? std::format(" {}v1:{}", LONE_KING.num_pieces, LONE_KING.max_moves / 2) : "");
+        return rules_name() + " " + board_name() + " " + what + (LONE_KING.max_moves == 0 && MAX_STREAK == 0 ? "" : std::format(" F({},{})", LONE_KING_RULE ? std::to_string(LONE_KING.max_moves / 2) : "-", MAX_STREAK != 0 ? std::to_string(MAX_STREAK) : "-"));
 }
 
 // XXH64, seed 0, of n bytes, fed a page at a time
