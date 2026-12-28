@@ -250,12 +250,12 @@ struct ThreadLimit {
 };
 int g_threads = 1;                                              // the threads of this run
 bool g_frozen = false;                                          // during the passes of a build: the probe files are only read
-// The full files (full/<name>.full: the depth of every position, the capture positions and the draws too), on for build, tbver and plan unless EGDB_FULL=0: a gen reads the full files of the materials its moves
-// lead into, and nothing else (a lookup is one read, never a capture search), and writes its own beside the final .dtm and .wdl; ver checks the full file against
-// the moves and the final files against the full file. They are intermediate: the Snakefile removes one once every job
-// that reads it is done. The other commands (probe, checkall, full) read the final files
-bool g_full = false;
-bool full_from_env() { char const* e = std::getenv("EGDB_FULL"); return !(e && *e == '0'); }
+// The dependency files (dep/<name>.dep: the depth of every position, the capture positions and the draws too), on for build, tbver and plan unless EGDB_DEP=0: a gen reads the dependency files of the materials its moves
+// lead into, and nothing else (a lookup is one read, never a capture search), and writes its own beside the final .dtm and .wdl; ver checks the dependency file against
+// the moves and the final files against the dependency file. They are intermediate: the Snakefile removes one once every job
+// that reads it is done. The other commands (probe, checkall, dep) read the final files
+bool g_dep = false;
+bool dep_from_env() { char const* e = std::getenv("EGDB_DEP"); return !(e && *e == '0'); }
 
 Material canonical(Material m) { return stored(m) ? m : mirror_of(m); }
 
@@ -438,7 +438,7 @@ std::uint8_t probe_file_wdl(Pos const& p0);
 std::uint16_t move_value_of_outcome(Pos const& p, Move const& mv, std::uint8_t w);
 bool g_inputs_in_memory = false;                                // every input decoded in memory (flatten_inputs)
 
-// Where the values of a finished material are, for the exits of the one being built: in its full file, mapped, the
+// Where the values of a finished material are, for the exits of the one being built: in its dependency file, mapped, the
 // depth index of every slot, which tells a win, a draw or a loss too, in one read. A direct table by the numbers of pieces, for a material and for its
 // mirror (Inputs)
 struct Input {
@@ -1129,7 +1129,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         auto const t0 = std::chrono::steady_clock::now();
         // an exit into a finished material: its outcome first, its depth only where it counts. (Not with the final files
         // decoded in memory: there a lookup has both in one)
-        bool const staged = ord && X && g_metric == Metric::dtm && !g_full && !g_inputs_in_memory;
+        bool const staged = ord && X && g_metric == Metric::dtm && !g_dep && !g_inputs_in_memory;
         for (int stm = 0; stm < n_tables; ++stm) {
                 Table const& t = table[std::size_t(stm)];
                 auto const& cells = t.cells;
@@ -1142,7 +1142,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         std::uint64_t n_loss = 0, n_win = 0, n_draw = 0;
                         std::uint64_t const lo0 = lo;
                         // from the final files, the exits of a position into the finished materials and the outcomes they
-                        // lead to; from the full files a read gives the depth at once
+                        // lead to; from the dependency files a read gives the depth at once
                         std::vector<std::pair<Move, std::uint8_t>> exits;
                         std::vector<std::uint16_t> sdepth;
                         std::array<std::uint64_t, 8> wins_at{};         // this block's wins of depths below 8, the rest singly
@@ -1494,8 +1494,8 @@ bool g_sink_auto = true;                                        // choose the si
 // in well under that)
 std::uint64_t input_bytes(Material c)
 {
-        std::uint64_t inputs = 0;               // the full files compress less (no don't-cares): half a byte per position
-        for (Material const s : successors_of(c)) inputs += std::uint64_t(sides(s)) * mat_index(s).size / (g_full ? 2 : 4);
+        std::uint64_t inputs = 0;               // the dependency files compress less (no don't-cares): half a byte per position
+        for (Material const s : successors_of(c)) inputs += std::uint64_t(sides(s)) * mat_index(s).size / (g_dep ? 2 : 4);
         return inputs;
 }
 
@@ -1522,7 +1522,7 @@ MemoryNeed memory_need(Material c)
         std::uint64_t const engine = (lent ? 0 : (T * std::uint64_t(g_eng.bits) + 7) / 8) + T / 8 + (g_eng.bits == 2 ? T : 0);
         // the probe files at the end, at least a sub-table at a time (rpvf::pair_wide): RePair's tables (96 MB) and a table of
         // 64 MB per thread, its sequence (a byte per position), the don't-care bits, the pages of the sub-table (at
-        // most a byte per position). The full file's sub-tables come first, the same, without don't-care bits
+        // most a byte per position). The dependency file's sub-tables come first, the same, without don't-care bits
         m.table = ((96 + 64 * std::uint64_t(std::max(1u, std::thread::hardware_concurrency()))) << 20) + 2 * mi.size;
         std::uint64_t const writing = m.table + std::uint64_t(sides(c)) * mi.size / 8;
         // the memory-mapped files count in the resident set as their pages are touched: the inputs (the probe files of
@@ -1627,12 +1627,12 @@ void write_stats(std::string const& dir, Material c, MatIndex const& mi, Value c
 // the files of a material (below): their sub-tables, a RePair grammar per file and side to move, one at a time (each
 // on the run's threads), then the files packed from them at once
 struct SubTables {
-        std::array<std::vector<sl::Packed>, 3> t;               // the full file, the .dtm, the .wdl: per side to move (empty: not built)
+        std::array<std::vector<sl::Packed>, 3> t;               // the dependency file, the .dtm, the .wdl: per side to move (empty: not built)
         bool together = false;                                  // built side by side, each on all the threads too; else one at a time
         int kept = -1;                                          // the only side of the .dtm built (-1: both)
         std::uint64_t left_out = 0;                             // the capture positions the .dtm and .wdl leave out (both sides)
 };
-struct FileBytes { std::array<std::uint64_t, 3> bytes{}; };    // the full file, the .dtm, the .wdl
+struct FileBytes { std::array<std::uint64_t, 3> bytes{}; };    // the dependency file, the .dtm, the .wdl
 void write_log_head();
 // The values of a material reach the writers as blocks of depth indices: depths(s, lo, out) writes those of the slots lo,
 // lo + 1, ... with side s to move to out
@@ -1660,7 +1660,7 @@ DepthCounts depth_counts(Material c, int side, Depths const& depths, ExecutionPo
         return total;
 }
 template<class Depths, class ExecutionPolicy>
-void full_sub_tables(Material c, Depths const& depths, ExecutionPolicy const& policy, SubTables& out);
+void dep_sub_tables(Material c, Depths const& depths, ExecutionPolicy const& policy, SubTables& out);
 template<class Depths, class ExecutionPolicy>
 void probe_sub_tables(Material c, Depths const& depths, ExecutionPolicy const& policy, SubTables& out);
 FileBytes write_files(std::string const& dir, Material c, SubTables const& st);
@@ -1703,7 +1703,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         std::uint64_t const spare = input_room(memory_need(c)), tables = 2 * (groups.empty() ? 0 : std::ranges::max(groups, {}, &Group::P).P),
                             side_by_side = std::uint64_t(g_threads - 1) * tables;     // the engine's tables of a group per thread
         bool const room = side_by_side <= spare;
-        if (g_full) g_inputs.open(c); else flatten_inputs(c, policy);
+        if (g_dep) g_inputs.open(c); else flatten_inputs(c, policy);
         double const t_inputs = seconds_since(ti);
         std::unique_ptr<DepthSink<std::uint16_t>> sink;
         if (g_group_files) {
@@ -1722,7 +1722,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         if (whole) {
                 auto const number = [](char const* name, double otherwise) { char const* const e = std::getenv(name); return e && *e ? std::atof(e) : otherwise; };
                 saved.emplace(dir + "/checkpoint/" + probe_name(c) + ".ckpt",
-                              std::format("tbgen 1 {} {} {} parity {} exits {} direct {} window {} sides {}", probe_tag("full"), probe_name(c), metric_name(), g_eng.parity, g_eng.exit_depths, g_esc,
+                              std::format("tbgen 1 {} {} {} parity {} exits {} direct {} window {} sides {}", probe_tag("dep"), probe_name(c), metric_name(), g_eng.parity, g_eng.exit_depths, g_esc,
                                           number("EGDB_RTB_WINDOW", 0), sides(c)),
                               std::chrono::milliseconds(std::int64_t(60'000 * number("EGDB_CHECKPOINT", 60))), std::int64_t(number("EGDB_CHECKPOINT_POLLS", 0)));
                 g_checkpoint = &*saved;
@@ -1801,10 +1801,10 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                 }
         }
         if (g_write_stats) write_stats(dir, c, mi, [&](int s, std::uint64_t i) { return sink->at(s, i); }, policy);
-        // the probe files, from the values in memory (as rtbgen compresses its tables before it exits): the full
+        // the probe files, from the values in memory (as rtbgen compresses its tables before it exits): the dependency
         // file (for the gens and vers that read c, and c's own ver), then the sub-tables of the .dtm, White then Black to
         // move, then the .wdl's, each grammar on the run's threads in a byte per position; then the files. The sub-tables
-        // of the full file are built side by side, and then those of the probe files, where the claim has room for three:
+        // of the dependency file are built side by side, and then those of the probe files, where the claim has room for three:
         // one alone does not keep every thread busy. A line each in the log, as each sub-table is done
         auto const tw = std::chrono::steady_clock::now();
         reset_peak_rss();
@@ -1814,7 +1814,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         std::printf("%s writing: the sub-tables %s on %d threads (resident %s MB)\n", rtb::date_time().c_str(), st.together ? "side by side" : "one at a time", g_threads,
                     thousands(rss_bytes() >> 20).c_str());
         write_log_head();
-        if (g_full) full_sub_tables(c, depths, policy, st);
+        if (g_dep) dep_sub_tables(c, depths, policy, st);
         probe_sub_tables(c, depths, policy, st);
         FileBytes const fb = write_files(dir, c, st);
         if (saved) { saved->finished(); saved->remove(); g_checkpoint = nullptr; }
@@ -2026,9 +2026,9 @@ std::string rules_name()
         if (OBJECTIVE == Objective::standard) return std::string(base_rules());
         return std::string(base_rules() == "international" ? "intl" : base_rules()) + "-" + objective_name();
 }
-// (fu2, dt3 and wd2: the side to move last in both tables, and the .dtm in half codes; the files tagged full, dtm and wdl had
+// (dep, dt3 and wd2: the side to move last in both tables, and the .dtm in half codes; the files tagged full, dtm and wdl had
 // both tables in the order of Black to move)
-std::string probe_tag(std::string const& kind) { return rules_name() + " " + board_name() + " " + (kind == "full" ? "fu2" : kind == "dtm" ? "dt3" : "wd2"); }
+std::string probe_tag(std::string const& kind) { return rules_name() + " " + board_name() + " " + (kind == "dep" ? "dep" : kind == "dtm" ? "dt3" : "wd2"); }
 
 // XXH64, seed 0, of n bytes, fed a page at a time
 std::uint64_t xxh64_pages(std::uint8_t const* p, std::size_t n)
@@ -2129,8 +2129,8 @@ void write_bytes(std::string const& path, std::vector<std::uint8_t> const& bytes
 
 // The write log: a line per sub-table as its grammar is built (the file, the side to move, the slots, the capture
 // positions left out, the values that occur, the sub-table's bytes, bits per slot and slots per byte, the time), then a line
-// for the files (the same of both sides: the capture positions count, so the full file, .dtm and .wdl compare)
-char const* const file_kind[3] = { "full", "dtm", "wdl" };      // as SubTables::t
+// for the files (the same of both sides: the capture positions count, so the dependency file, .dtm and .wdl compare)
+char const* const file_kind[3] = { "dep", "dtm", "wdl" };      // as SubTables::t
 // positions per byte: two decimals below 100, else whole with thousands separators (a constant sub-table: millions)
 std::string per_byte(std::uint64_t positions, std::uint64_t bytes)
 {
@@ -2146,8 +2146,8 @@ void write_log_head()
 std::uint64_t sub_table_bytes(sl::Packed const& p) { return p.dat.size() + p.gra.size() + p.huf.size() + 8 * (p.pri.size() + p.top.size()); }
 
 // a sub-table of kind k (SubTables::t) for side s from its terminals (source) and their values; logged. Huffman codes make
-// the .dtm small; the .wdl and the full file have fixed 12-bit codes, which are read faster: a gen spends most of its time
-// reading full files
+// the .dtm small; the .wdl and the dependency file have fixed 12-bit codes, which are read faster: a gen spends most of its time
+// reading dependency files
 void sub_table(Material c, int k, int s, rpvf::RangeSource const& source, std::uint64_t left_out, std::vector<std::uint16_t> const& value, SubTables& out)
 {
         std::uint64_t const size = mat_index(c).size;
@@ -2188,8 +2188,8 @@ void for_each_chunk(Depths const& depths, int side, std::uint64_t lo, std::uint6
         }
 }
 
-// The sub-tables of the final files (captures = false) or of the full file (true: the capture positions are stored too).
-// The .dtm leaves out the draws, for the .wdl has them; the full file is one table of depths with the draws in it
+// The sub-tables of the final files (captures = false) or of the dependency file (true: the capture positions are stored too).
+// The .dtm leaves out the draws, for the .wdl has them; the dependency file is one table of depths with the draws in it
 template<class Depths, class ExecutionPolicy>
 void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& policy, bool captures, SubTables& out)
 {
@@ -2260,7 +2260,7 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
                 }
         }
         if (!captures) out.left_out = held[0].left + held[1].left;
-        // the terminals of a side: the values that occur, the most common first (of the full file the depth indices, of the .dtm their
+        // the terminals of a side: the values that occur, the most common first (of the dependency file the depth indices, of the .dtm their
         // halves, of the .wdl the outcomes), and per depth index its terminal
         struct Terminals {
                 std::vector<std::uint16_t> value;
@@ -2329,11 +2329,11 @@ void probe_sub_tables(Material c, Depths const& depths, ExecutionPolicy const& p
         sub_tables_from(c, depths, policy, false, out);
 }
 
-// The full file of material c, full/<name>.full: the depth index of every slot, the capture positions and the draws too,
+// The dependency file of material c, dep/<name>.dep: the depth index of every slot, the capture positions and the draws too,
 // both sides to move, for the gens and the vers that read c. The final .dtm then needs one side: the one whose depths
 // are the smaller here
 template<class Depths, class ExecutionPolicy>
-void full_sub_tables(Material c, Depths const& depths, ExecutionPolicy const& policy, SubTables& out)
+void dep_sub_tables(Material c, Depths const& depths, ExecutionPolicy const& policy, SubTables& out)
 {
         sub_tables_from(c, depths, policy, true, out);
         if (out.t[0].size() == 2) out.kept = sub_table_bytes(out.t[0][1]) < sub_table_bytes(out.t[0][0]);
@@ -2399,8 +2399,8 @@ struct FlatTable {
 };
 struct ProbeFile { sl::Package K; std::array<sl::Table const*, 2> side{}, wdl{}; mutable std::array<FlatTable, 2> flat; bool in_memory = false; };
 std::map<std::pair<Material, int>, ProbeFile> g_files;          // (material, 0: .dtm, 1: .wdl); opened before the passes, then only read
-struct FullFile { sl::Package K; std::array<sl::Table const*, 2> side{}; };
-std::map<Material, FullFile> g_full_files;                      // the same, the full files
+struct DepFile { sl::Package K; std::array<sl::Table const*, 2> side{}; };
+std::map<Material, DepFile> g_dep_files;                      // the same, the dependency files
 
 // a mapped package's tag against that of its kind, and its tables made ready to read
 bool ready_package(sl::Package& K, std::string const& path, std::string const& kind, std::string* why)
@@ -2413,14 +2413,14 @@ bool ready_package(sl::Package& K, std::string const& path, std::string const& k
         return true;
 }
 
-bool open_full_file(std::string const& dir, Material m, std::string* why)
+bool open_dep_file(std::string const& dir, Material m, std::string* why)
 {
-        if (g_full_files.contains(m)) return true;
-        std::string const path = probe_path(dir, m, "full");
+        if (g_dep_files.contains(m)) return true;
+        std::string const path = probe_path(dir, m, "dep");
         if (!std::filesystem::exists(path)) { *why = "missing " + path; return false; }
-        FullFile& f = g_full_files[m];
-        auto const fail = [&](std::string const& w) { *why = w; g_full_files.erase(m); return false; };
-        if (!sl::open_package(path, f.K, why) || !ready_package(f.K, path, "full", why)) return fail(*why);
+        DepFile& f = g_dep_files[m];
+        auto const fail = [&](std::string const& w) { *why = w; g_dep_files.erase(m); return false; };
+        if (!sl::open_package(path, f.K, why) || !ready_package(f.K, path, "dep", why)) return fail(*why);
         for (std::size_t i = 0; i < f.K.dir.size(); ++i) {
                 sl::PackEntry const& e = f.K.dir[i];
                 if (e.kind != 1 || e.side >= std::uint32_t(sides(m)) || f.side[e.side] || (!e.is_const && e.positions != mat_index(m).size)) return fail(path + ": an unexpected sub-table");
@@ -2467,13 +2467,13 @@ void open_inputs(std::string const& dir, Material c)
 {
         mat_index(c);
         mat_index(mirror_of(c));
-        if (g_full) {                                           // the full files of the materials one move leads into, nothing else
+        if (g_dep) {                                           // the dependency files of the materials one move leads into, nothing else
                 for (Material const m : successors_of(c)) {
                         mat_index(m);
                         mat_index(mirror_of(m));
                         std::string why;
-                        if (!open_full_file(dir, m, &why)) { std::cerr << why << std::endl; std::exit(1); }
-                        for (auto const& file : g_full_files.at(m).K.files) file.prefetch(0, file.size());      // what is not in memory
+                        if (!open_dep_file(dir, m, &why)) { std::cerr << why << std::endl; std::exit(1); }
+                        for (auto const& file : g_dep_files.at(m).K.files) file.prefetch(0, file.size());      // what is not in memory
                 }
                 return;
         }
@@ -2565,13 +2565,13 @@ std::uint16_t probe_file_value(Pos const& p0, Pos const& p, Material m)
         return value_of_outcome(p0, probe_file_wdl(p0));
 }
 
-// The inputs of a build of c: its successors' full files (open_inputs)
+// The inputs of a build of c: its successors' dependency files (open_inputs)
 void Inputs::open(Material c)
 {
         radix_ = std::size_t(c.pieces()) + 1;
         table_.assign(radix_ * radix_ * radix_ * radix_, {});
         for (Material const m : successors_of(c)) {
-                FullFile const& f = g_full_files.at(m);
+                DepFile const& f = g_dep_files.at(m);
                 Input in{ .index = &mat_index(m), .side = f.side, .one = one_sided(m) };
                 table_[key(m)] = in;
                 if (Material const w = mirror_of(m); !stored(w)) { in.mirrored = true; table_[key(w)] = in; }
@@ -2645,7 +2645,7 @@ bool decode_depths(Material m, int s, FlatTable& F, ExecutionPolicy const& polic
         return true;
 }
 
-// The .dtm files opened by open_inputs (all but c's own), decoded into memory (for the command full, which resolves every
+// The .dtm files opened by open_inputs (all but c's own), decoded into memory (for the command dep, which resolves every
 // capture position of a finished material through them; EGDB_FLAT=0: not; EGDB_FLAT_MB=n:
 // at most n MB, the materials with the fewest pieces first; the others are read from their files). All the sub-tables
 // are decoded side by side; the capture positions get their values as they are looked up (FlatTable)
@@ -2869,29 +2869,29 @@ template<class ExecutionPolicy>
 bool sound_inputs(Material c, ExecutionPolicy const& policy)
 {
         return std::ranges::all_of(successors_of(c), [&](Material const m) {
-                FullFile const& f = g_full_files.at(m);
+                DepFile const& f = g_dep_files.at(m);
                 return std::ranges::all_of(f.K.tables, [&](sl::Table const& T) {
                         if (T.is_const) return true;
                         sl::Decoder const decode(T);
                         std::vector<std::uint32_t> pages(T.num_pages);
                         std::iota(pages.begin(), pages.end(), 0u);
                         bool const ok = std::all_of(policy, pages.begin(), pages.end(), [&](std::uint32_t b) { return decode.sound(b); });
-                        if (!ok) std::cerr << probe_path(g_dir, m, "full") << ": page CRC" << std::endl;
+                        if (!ok) std::cerr << probe_path(g_dir, m, "dep") << ": page CRC" << std::endl;
                         return ok;
                 });
         });
 }
 
-// ver of material c with the full files (the default; EGDB_FULL=0: tbver_material). (1) The successor check: c's values read from its full file
-// (full/<name>.full, every position), and every position stored, the capture positions too, against its
-// moves: into c from those values, into the other materials from their full files (one read each, verified by their own
-// vers). (2) The final files: at every position without a capture, the .dtm holds the full file's depth index and the
+// ver of material c with the dependency files (the default; EGDB_DEP=0: tbver_material). (1) The successor check: c's values read from its dependency file
+// (dep/<name>.dep, every position), and every position stored, the capture positions too, against its
+// moves: into c from those values, into the other materials from their dependency files (one read each, verified by their own
+// vers). (2) The final files: at every position without a capture, the .dtm holds the dependency file's depth index and the
 // .wdl its outcome (a comparison, no moves: the search resolves a capture position through its captures, into smaller
-// materials whose final files equal their full files in the same way, so by induction it finds the full file's value).
-// EGDB_TBVER_FAULT=k changes one depth of the full file (the first win or loss from slot k on, by two plies; with
+// materials whose final files equal their dependency files in the same way, so by induction it finds the dependency file's value).
+// EGDB_TBVER_FAULT=k changes one depth of the dependency file (the first win or loss from slot k on, by two plies; with
 // EGDB_TBVER_FAULT_CAPTURE=1 at a capture position) before the checks, to test them.
 template<class ExecutionPolicy>
-bool tbver_full_material(std::string const& dir, Material c, ExecutionPolicy const& policy)
+bool tbver_dep_material(std::string const& dir, Material c, ExecutionPolicy const& policy)
 {
         if (!stored(c)) { std::cerr << probe_name(c) << " is the mirror of a stored material" << std::endl; return false; }
         auto const t0 = std::chrono::steady_clock::now();
@@ -2899,20 +2899,20 @@ bool tbver_full_material(std::string const& dir, Material c, ExecutionPolicy con
         MatIndex const& mi = mat_index(c);
         std::uint64_t const size = mi.size;
         int const ns = sides(c);
-        open_inputs(dir, c);                                    // g_full: the full files of the materials one move leads into
+        open_inputs(dir, c);                                    // g_dep: the dependency files of the materials one move leads into
         std::string why;
-        if (!open_full_file(dir, c, &why) || !open_depth_files(dir, c, &why)) { std::cerr << why << std::endl; return false; }
+        if (!open_dep_file(dir, c, &why) || !open_depth_files(dir, c, &why)) { std::cerr << why << std::endl; return false; }
         if (!sound_inputs(c, policy)) return false;
         g_current = c;
         g_frozen = true;
         ByteSink sink(c, mi);
         g_sink = &sink;
         g_inputs.open(c);
-        Tally against_moves, files;                             // every position against its moves; the final files against the full file
-        // c's values from its full file, into the sink
+        Tally against_moves, files;                             // every position against its moves; the final files against the dependency file
+        // c's values from its dependency file, into the sink
         for (int s = 0; s < ns; ++s) {
                 FlatTable f;
-                if (!decode_depth_table(*g_full_files.at(c).side[std::size_t(s)], size, f, policy, &why)) { std::cerr << probe_name(c) << " full: " << why << std::endl; return false; }
+                if (!decode_depth_table(*g_dep_files.at(c).side[std::size_t(s)], size, f, policy, &why)) { std::cerr << probe_name(c) << " dep: " << why << std::endl; return false; }
                 if (char const* e = std::getenv("EGDB_TBVER_FAULT"); e && s == 0) {
                         bool const at_capture = std::getenv("EGDB_TBVER_FAULT_CAPTURE") && *std::getenv("EGDB_TBVER_FAULT_CAPTURE") == '1';
                         for (std::uint64_t k = 0; k < size; ++k) {
@@ -2921,7 +2921,7 @@ bool tbver_full_material(std::string const& dir, Material c, ExecutionPolicy con
                                 mi.pos(i, s, p);
                                 if (ludi_moves::has_capture(p) != at_capture || f.at(i) == 0) continue;
                                 f.put(i, f.at(i) + 2);
-                                std::cerr << "tbver: EGDB_TBVER_FAULT: the full file's depth of slot " << i << " of side " << s << (at_capture ? " (a capture position)" : "") << " changed" << std::endl;
+                                std::cerr << "tbver: EGDB_TBVER_FAULT: the dependency file's depth of slot " << i << " of side " << s << (at_capture ? " (a capture position)" : "") << " changed" << std::endl;
                                 break;
                         }
                 }
@@ -2939,14 +2939,14 @@ bool tbver_full_material(std::string const& dir, Material c, ExecutionPolicy con
                                 Pos p;
                                 mi.pos(i, s, p);
                                 std::uint16_t const v = probe(p), sv = value_from_successors(p);
-                                if (v != sv && t.depths++ < 3) std::cerr << "S " << fen_of(p) << " full " << show_value(v) << " from its moves " << show_value(sv) << std::endl;
+                                if (v != sv && t.depths++ < 3) std::cerr << "S " << fen_of(p) << " dep " << show_value(v) << " from its moves " << show_value(sv) << std::endl;
                                 ++t.compared;
                         }
                         return t;
                 });
         double const t_succ = seconds_since(t1);
         auto const t2 = std::chrono::steady_clock::now();
-        // (2) the final files against the full file, the positions without a capture; of the .dtm the side it has (the depths
+        // (2) the final files against the dependency file, the positions without a capture; of the .dtm the side it has (the depths
         // of the other are found from the moves, which (1) checked)
         for (int s = 0; s < ns; ++s) {
                 FlatTable d;
@@ -2957,15 +2957,15 @@ bool tbver_full_material(std::string const& dir, Material c, ExecutionPolicy con
                 }
                 files = files + reduce_blocks<Tally>(policy, size, [&](std::uint64_t a, std::uint64_t b) {
                         Tally t;
-                        std::array<std::uint16_t, block_size> full;
-                        sink.depths(s, a, std::span(full).first(b - a));
+                        std::array<std::uint16_t, block_size> dep;
+                        sink.depths(s, a, std::span(dep).first(b - a));
                         for (std::uint64_t i = a; i < b; ++i) {
                                 Pos p;
                                 mi.pos(i, s, p);
                                 if (ludi_moves::has_capture(p)) continue;
-                                std::uint16_t const f = full[i - a], v = from_depth(Metric::dtm, f, 0);
-                                if (has && d.at(i) != f && t.depths++ < 3) std::cerr << "D " << fen_of(p) << " .dtm " << d.at(i) << " full " << f << std::endl;
-                                if (w[i] != wdl_of(v) && t.outcomes++ < 3) std::cerr << "W " << fen_of(p) << " .wdl " << int(w[i]) << " full " << show_value(v) << std::endl;
+                                std::uint16_t const f = dep[i - a], v = from_depth(Metric::dtm, f, 0);
+                                if (has && d.at(i) != f && t.depths++ < 3) std::cerr << "D " << fen_of(p) << " .dtm " << d.at(i) << " dep " << f << std::endl;
+                                if (w[i] != wdl_of(v) && t.outcomes++ < 3) std::cerr << "W " << fen_of(p) << " .wdl " << int(w[i]) << " dep " << show_value(v) << std::endl;
                                 ++t.compared;
                         }
                         return t;
@@ -2975,8 +2975,8 @@ bool tbver_full_material(std::string const& dir, Material c, ExecutionPolicy con
         g_frozen = false;
         g_sink = nullptr;
         bool const ok = against_moves.depths == 0 && files.depths == 0 && files.outcomes == 0 && !sink.beyond();
-        std::cout << "tbver " << probe_name(c) << " dtm (full files): " << thousands(against_moves.compared) << " positions checked against their moves ("
-                  << duration(t_succ) << "), " << against_moves.depths << " differ; " << thousands(files.compared) << " positions of the .dtm and .wdl compared with the full file ("
+        std::cout << "tbver " << probe_name(c) << " dtm (dependency files): " << thousands(against_moves.compared) << " positions checked against their moves ("
+                  << duration(t_succ) << "), " << against_moves.depths << " differ; " << thousands(files.compared) << " positions of the .dtm and .wdl compared with the dependency file ("
                   << duration(t_cmp) << "), " << files.depths << " .dtm and " << files.outcomes << " .wdl differ; " << duration(seconds_since(t0)) << ", peak RSS "
                   << peak_rss_mb() << " MB" << (ok ? ", ok" : ", DIFFERENCES") << std::endl;
         return ok;
@@ -3169,7 +3169,7 @@ bool print_longest(std::string const& dir, int n)
         return true;
 }
 
-// the values of every slot of a finished material from its final files (for the commands full and stats): the .dtm's
+// the values of every slot of a finished material from its final files (for the commands dep and stats): the .dtm's
 // stored depth indices, decoded straight into a byte per slot (two only beyond a byte), and each capture position (a
 // don't-care in the .dtm) the depth of the best of its captures, put in its place, through the other materials' .dtm
 // files (decoded in memory, flatten_inputs). val: per side to move (a one-sided material: White to move only); the
@@ -3177,7 +3177,7 @@ bool print_longest(std::string const& dir, int n)
 template<class ExecutionPolicy>
 bool final_values(std::string const& dir, Material c, ExecutionPolicy const& policy, std::array<FlatTable, 2>& val)
 {
-        if (g_full) { std::cerr << "from the .dtm files, not with EGDB_FULL=1" << std::endl; return false; }
+        if (g_dep) { std::cerr << "from the .dtm files, not with EGDB_DEP=1" << std::endl; return false; }
         g_dir = dir;
         MatIndex const& mi = mat_index(c);
         open_inputs(dir, c);
@@ -3208,7 +3208,7 @@ bool final_values(std::string const& dir, Material c, ExecutionPolicy const& pol
 }
 
 template<class ExecutionPolicy>
-bool write_full(std::string const& dir, Material c, ExecutionPolicy const& policy)
+bool write_dep(std::string const& dir, Material c, ExecutionPolicy const& policy)
 {
         auto const t0 = std::chrono::steady_clock::now();
         std::array<FlatTable, 2> val;
@@ -3217,10 +3217,10 @@ bool write_full(std::string const& dir, Material c, ExecutionPolicy const& polic
         auto const depths = [&](int s, std::uint64_t lo, std::span<std::uint16_t> out) { for (std::uint16_t& d : out) d = std::uint16_t(val[std::size_t(s)].at(lo++)); };
         SubTables st;
         write_log_head();
-        full_sub_tables(c, depths, policy, st);
+        dep_sub_tables(c, depths, policy, st);
         std::uint64_t const bytes = write_files(dir, c, st).bytes[0];
         g_frozen = false;
-        std::cout << "full " << probe_name(c) << ": " << thousands(bytes) << " bytes (.dtm " << thousands(std::filesystem::file_size(probe_path(dir, c, "dtm")))
+        std::cout << "dep " << probe_name(c) << ": " << thousands(bytes) << " bytes (.dtm " << thousands(std::filesystem::file_size(probe_path(dir, c, "dtm")))
                   << "), " << duration(seconds_since(t0)) << std::endl;
         return true;
 }
@@ -3311,11 +3311,11 @@ int main(int argc, char* argv[])
                 if (wm < 0 || bm < 0 || wm > wp || bm > bp) { std::cerr << "not a material: wp bp wm bm" << std::endl; return 2; }
                 Material const c{ wm, wp - wm, bm, bp - bm };
                 g_metric = Metric::dtm;
-                g_full = full_from_env();
+                g_dep = dep_from_env();
                 bool const par = a.size() == 6 && (a[5] == "par" || a[5].starts_with("threads="));
                 std::optional<ThreadLimit> limit;
                 if (a.size() == 6 && a[5].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[5].substr(8))); limit.emplace(g_threads); }
-                bool const ok = g_full ? (par ? tbver_full_material(a[0], c, std::execution::par) : tbver_full_material(a[0], c, std::execution::seq))
+                bool const ok = g_dep ? (par ? tbver_dep_material(a[0], c, std::execution::par) : tbver_dep_material(a[0], c, std::execution::seq))
                                        : (par ? tbver_material(a[0], c, std::execution::par) : tbver_material(a[0], c, std::execution::seq));
                 return ok ? 0 : 1;
         }
@@ -3355,7 +3355,7 @@ int main(int argc, char* argv[])
         if (a.size() == 3 && a[0] == "check") return check_material(a[1], a[2]);
         if (a.size() == 2 && a[0] == "check") return check_store(a[1]);
         if (a.size() >= 3 && (a[0] == "configure" || a[0] == "plan") && parse_metric(a[2])) {
-                g_full = full_from_env();
+                g_dep = dep_from_env();
                 // the needs are the engine's (bits=, primary=wdl as for build)
                 for (std::size_t i = 3; i < a.size(); ++i) {
                         if (parse_granularity(a[i])) {}
@@ -3394,7 +3394,7 @@ int main(int argc, char* argv[])
                 // the probe files of layout A hold dtm (and the outcome from it); dtc and dtz have no probe files yet
                 if (g_metric != Metric::dtm) { std::cerr << "build: dtm only (the probe files of dtc and dtz are not defined yet)" << std::endl; return 2; }
                 if (par && !limit) g_threads = int(std::thread::hardware_concurrency());
-                g_full = full_from_env();
+                g_dep = dep_from_env();
                 bool const ok = par ? build_material(a[1], mat_at(2), std::execution::par) : build_material(a[1], mat_at(2), std::execution::seq);
                 return ok ? 0 : 1;
         }
@@ -3405,11 +3405,11 @@ int main(int argc, char* argv[])
         if (a.size() == 4 && a[0] == "checkall" && parse_metric(a[3]))
                 return check_all(a[1], parse_pieces(a[2])) ? 0 : 1;
         if (a.size() == 5 && a[0] == "cmp86" && parse_metric(a[4])) return compare_thompson86(a[1], a[2], parse_pieces(a[3])) ? 0 : 1;
-        if ((a.size() == 6 || a.size() == 7) && a[0] == "full") {    // full <dir> wp bp wm bm [threads=N]: full/<name>.full from the final files
+        if ((a.size() == 6 || a.size() == 7) && a[0] == "dep") {    // dep <dir> wp bp wm bm [threads=N]: dep/<name>.dep from the final files
                 Material const c = mat_at(2);
                 std::optional<ThreadLimit> limit;
                 if (a.size() == 7 && a[6].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[6].substr(8))); limit.emplace(g_threads); }
-                return write_full(a[1], c, std::execution::par) ? 0 : 1;
+                return write_dep(a[1], c, std::execution::par) ? 0 : 1;
         }
         if ((a.size() == 6 || a.size() == 7) && a[0] == "stats") {   // stats <dir> wp bp wm bm [threads=N]: log/gen/<name>.stats from the final files
                 Material const c = mat_at(2);
@@ -3427,6 +3427,6 @@ int main(int argc, char* argv[])
         if (a.size() == 6 && a[0] == "drop") return drop_side(a[1], mat_at(2)) ? 0 : 1;      // drop <dir> wp bp wm bm
         if (a.size() >= 2 && a[0] == "probe") return probe_positions(a[1], std::vector<std::string>(a.begin() + 2, a.end())) ? 0 : 1;
         std::cerr << "usage: tbgen build <dir> wp bp wm bm dtm [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [auto|groups|bytes|array] [stats] [material|tempi|configuration] [mem=MB]"
-                     " | bench n [samples] | configure n dtm|dtc|dtz [granularity] | check <dir> <name> | checkall <dir> n dtm | longest <dir> n dtm | serve <dir> [white black] | cmp86 <dir> <dir_thompson86> n dtm | probe <dir> [FEN...] | full <dir> wp bp wm bm [threads=N] | stats <dir> wp bp wm bm [threads=N] | reencode <dir> <out> wp bp wm bm [threads=N]" << std::endl;
+                     " | bench n [samples] | configure n dtm|dtc|dtz [granularity] | check <dir> <name> | checkall <dir> n dtm | longest <dir> n dtm | serve <dir> [white black] | cmp86 <dir> <dir_thompson86> n dtm | probe <dir> [FEN...] | dep <dir> wp bp wm bm [threads=N] | stats <dir> wp bp wm bm [threads=N] | reencode <dir> <out> wp bp wm bm [threads=N]" << std::endl;
         return 2;
 }

@@ -31,26 +31,26 @@ As Ronald's `rtbgen` and `rtbver`, two programs; the Snakefile runs both in one 
 and `ver_<m>`, interleaved: a material's ver is scheduled as soon as its probe files exist, next to the other gens.
 
 * **`tbgen`** (`<toolchain>-tbgen`) builds one material per call, in the order of captures and promotions. It solves
-  the material in memory, reading the materials its moves lead into from their **full files**, compressed and mapped,
-  nothing unpacked: one read per move, for the depth tells a win, a draw or a loss too. At the end it writes, from the values still in memory, its own full file
+  the material in memory, reading the materials its moves lead into from their **dependency files**, compressed and mapped,
+  nothing unpacked: one read per move, for the depth tells a win, a draw or a loss too. At the end it writes, from the values still in memory, its own dependency file
   and then its two **probe files**, which the search reads: the grammars side by side where the memory claim has room for three, else one at a time. The `.dtm` gets one side to move
-  only, the one whose table is the smaller in the full file; the `.wdl` has both. No checks inside.
+  only, the one whose table is the smaller in the dependency file; the `.wdl` has both. No checks inside.
 * **`tbver`** (`<toolchain>-tbver`, built from the same source with `-DEGDB_TBVER=1`) verifies one material in two
-  steps. First its full file: every position of both sides, the capture positions too, against its moves, read from
-  the full files of the materials it leads into and from its own. A table of distances that agrees with every move is
+  steps. First its dependency file: every position of both sides, the capture positions too, against its moves, read from
+  the dependency files of the materials it leads into and from its own. A table of distances that agrees with every move is
   the table: a draw stored as a win, or a win one ply too long, contradicts some position's moves. Then the probe
-  files against the full file, at every position without a capture: the `.dtm` holds its depth (of the side it has) and the `.wdl` its
+  files against the dependency file, at every position without a capture: the `.dtm` holds its depth (of the side it has) and the `.wdl` its
   outcome. That is a comparison, no moves: the search resolves a capture position through its captures, into smaller
-  materials whose probe files equal their full files in the same way, so by induction it finds the full file's value.
-* **A gen builds only on verified files**: it waits for the vers of the materials its moves lead into. A full file is
+  materials whose probe files equal their dependency files in the same way, so by induction it finds the dependency file's value.
+* **A gen builds only on verified files**: it waits for the vers of the materials its moves lead into. A dependency file is
   intermediate: the Snakefile (Snakemake `temp`) removes it once the material's own ver and the gens and vers of every
-  material that reads it are done (`--notemp` keeps them). `full=0` (or `EGDB_FULL=0` for the programs) gives the
+  material that reads it are done (`--notemp` keeps them). `dep=0` (or `EGDB_DEP=0` for the programs) gives the
   earlier pipeline: the gens read the `.dtm` files, resolving a capture position through its captures, recursively,
-  and ver rebuilds the material from its `.dtm` file; `ver=0` skips ver, only with `full=0`.
+  and ver rebuilds the material from its `.dtm` file; `ver=0` skips ver, only with `dep=0`.
 * Measured on `10-05-05-00-05` and `11-05-06-00-06` (3 threads): gen + ver 40 s and 53 s with the `.dtm` files,
-  12 s and 13 s with the full files (pass 0 11 to 16 times faster, ver about 10 times); a fresh 4v4 store (105
+  12 s and 13 s with the dependency files (pass 0 11 to 16 times faster, ver about 10 times); a fresh 4v4 store (105
   materials) through the Snakefile gives probe files equal byte for byte to those of the earlier pipeline. A store
-  built without full files gets them from its probe files with `<toolchain>-tbgen full <dir> wp bp wm bm` (slow: it resolves every
+  built without dependency files gets them from its probe files with `<toolchain>-tbgen dep <dir> wp bp wm bm` (slow: it resolves every
   capture position through its captures).
 * **Stop and resume**: Ctrl-C (or SIGTERM to the process group) stops a run within moments, and the same command goes on
   from there, also with other cores or memory. A gen that solves its material whole in memory first saves its state,
@@ -60,7 +60,7 @@ and `ver_<m>`, interleaved: a material's ver is scheduled as soon as its probe f
   and the material built from the start. Snakemake's settings for this are in `tbgen/profiles/default`.
 * **A finished material has no jobs**: once its ver has passed, its probe files are inputs like any source file, so a finished store has
   nothing to do whichever pipeline built it. A material still to build that leads into it (a store taken to more
-  pieces) gets its full file back from rule `full_<m>`, the `full` command above, run only then and removed again once
+  pieces) gets its dependency file back from rule `dep_<m>`, the `dep` command above, run only then and removed again once
   read.
 
 A store is `<data>/<rules>/<board>` (e.g. `data/international/6x6`), flat:
@@ -69,17 +69,17 @@ A store is `<data>/<rules>/<board>` (e.g. `data/international/6x6`), flat:
 |---|---|
 | `dtm/<name>.dtm` | the dtm of each side to move: the result |
 | `wdl/<name>.wdl` | the outcome of each side to move, from the same values |
-| `full/<name>.full` | intermediate: the depth index of every position of both sides to move, the capture positions and the draws (0) too, one table per side in the format of the probe files; removed once every job that reads it is done |
-| `log/gen/<name>.log` | the gen job's log, and its `<name>.stats` (by default; `stats=0`: none; for a store built without them, `<toolchain>-tbgen stats <dir> wp bp wm bm` writes the same file from the probe files): positions per number of plies, and the longest win and loss with a position. A line per pass: pass 0 per side to move (the exits), then a sweep per ply with the depths it decides (`4/5`: the side to move's losses in 4 plies, the other side's wins in 5), `N/A` for the last ones, which only close the solve; the `done` line with the number of passes and the deepest value; a line per sub-table written (full, `.dtm`, `.wdl`, each White then Black to move; its bytes, bits per position and positions per byte, the capture positions counted) and one for the files |
+| `dep/<name>.dep` | intermediate: the depth index of every position of both sides to move, the capture positions and the draws (0) too, one table per side in the format of the probe files; removed once every job that reads it is done |
+| `log/gen/<name>.log` | the gen job's log, and its `<name>.stats` (by default; `stats=0`: none; for a store built without them, `<toolchain>-tbgen stats <dir> wp bp wm bm` writes the same file from the probe files): positions per number of plies, and the longest win and loss with a position. A line per pass: pass 0 per side to move (the exits), then a sweep per ply with the depths it decides (`4/5`: the side to move's losses in 4 plies, the other side's wins in 5), `N/A` for the last ones, which only close the solve; the `done` line with the number of passes and the deepest value; a line per sub-table written (dependency file, `.dtm`, `.wdl`, each White then Black to move; its bytes, bits per position and positions per byte, the capture positions counted) and one for the files |
 | `log/ver/<name>.log`, `<name>.ok` | the ver job's log, and its marker once the probe files passed |
 
 A material is named `<np>-<wp>-<bp>-<wm>-<bm>` (pieces, white pieces, black pieces, white men, black men, two digits
-each), e.g. `dtm/12-06-06-03-03.dtm`. The full files are the files between the jobs: a gen needs the full files of the
-materials its moves lead into and their vers' `.ok` markers; a ver needs its material's `.dtm`, `.wdl` and full file
+each), e.g. `dtm/12-06-06-03-03.dtm`. The dependency files are the files between the jobs: a gen needs the dependency files of the
+materials its moves lead into and their vers' `.ok` markers; a ver needs its material's `.dtm`, `.wdl` and dependency file
 and the same inputs. Nothing else is written.
 
 **The probe files.** Both are in the file format of [`syzygy_layouts`](../syzygy_layouts/): a RePair grammar over 4 KiB pages,
-12-bit symbols, Huffman codes on the pages of the `.dtm` and fixed 12-bit codes, which are read faster, on those of the `.wdl` and the full file, one sub-table
+12-bit symbols, Huffman codes on the pages of the `.dtm` and fixed 12-bit codes, which are read faster, on those of the `.wdl` and the dependency file, one sub-table
 per side to move (one for a material that is its own colour mirror).
 
 | file | value per position |
@@ -89,13 +89,13 @@ per side to move (one for a material that is its own colour mirror).
 
 Within a sub-table the men come before the kings, and the pieces of the side to move last of each: White to move has
 black men, white men, black kings, white kings, the last changing fastest, and Black to move the colours swapped. The
-solver's tables and the full files have the same order.
+solver's tables and the dependency files have the same order.
 
 The positions where the side to move has a capture are left out (don't-cares, filled with the more common of the values next to them, so
 that runs extend), and in the `.dtm` the draws and the sub-table of one side to move. The lookup: a position whose side
 to move has a capture is the best of its captures, into smaller materials, recursively; any other is a read of the
 `.wdl`, and if it is not a draw one of the `.dtm`; a position of the side the `.dtm` lacks is found from its moves, which
-lead to the side it has. (`tbgen drop <dir> wp bp wm bm` drops the larger side of a `.dtm` with both, as `full=0` writes it.) The grammar is built in memory from
+lead to the side it has. (`tbgen drop <dir> wp bp wm bm` drops the larger side of a `.dtm` with both, as `dep=0` writes it.) The grammar is built in memory from
 the values in memory (`src/repair_vf.hpp`, `pair_wide`), each sub-table on all the job's threads: the
 positions in a byte each while the symbols fit in one (in place in 16 bits beyond), cut into a part per thread at
 places no chosen pair crosses, the pair counts kept up to date by what each pass changes, and the pairs in buckets by
