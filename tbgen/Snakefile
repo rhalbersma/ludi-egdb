@@ -19,10 +19,12 @@
 #   ver_<m>    tbver (a program of its own, config ver_engine; default: the engine's name with gen replaced by ver): m's
 #              full file, every position (the capture positions too) against its moves, read from the full files of
 #              the materials m leads into and from m's own; then the probe files against the full file at every
-#              position without a capture (.dtm the depth, .wdl the outcome). It runs once m's files exist, scheduled
+#              position without a capture (.dtm the depth, .wdl the outcome). First every page of the files read against its
+#              checksum: a page gone bad since its own ver would give the gen and the ver the same wrong values. It runs once m's files exist, scheduled
 #              like any job, with the memory and threads of m's gen. full=0: the gens read the .dtm files (a capture
 #              position resolved through its captures) and ver rebuilds m from its .dtm file; ver=0 (only with full=0)
 #              skips it
+#   check      at the end: every probe file read back from the disk against its checksum
 # The tree of a store, dir=<data>/<rules>/<board> (e.g. data/international/6x6), flat:
 #   dtm/<name>.dtm                  the dtm of one side to move (1 + plies; the class from the parity)
 #   wdl/<name>.wdl                  the outcome of each side to move, from the same values
@@ -277,7 +279,7 @@ def ver_done(n):
 
 rule all:
     input: [dtm_file(name(m)) for m in MATERIALS] + [wdl_file(name(m)) for m in MATERIALS]
-           + ([ver_done(name(m)) for m in MATERIALS] if VER else [])
+           + ([ver_done(name(m)) for m in MATERIALS] + [f'{D}/log/check.ok'] if VER else [])
 
 
 # a job's command: its log written, and on failure a .fail file next to the log (removed first, so that only the
@@ -290,6 +292,15 @@ RUN_LOGGED = os.path.join(workflow.basedir, '..', 'src', 'run_logged.py')
 def logged(cmd, env=(), touch=''):
     run = f'"{sys.executable}" "{RUN_LOGGED}"'.replace('{', '{{').replace('}', '}}')
     return run + ' {log}' + ''.join(f' --env {e}' for e in env) + (f' --touch {touch}' if touch else '') + ' -- ' + cmd
+
+
+# at the end of a run: every probe file read back from the disk, against its checksum
+rule check:
+    input: [ver_done(name(m)) for m in MATERIALS]
+    output: f'{D}/log/check.ok'
+    log: f'{D}/log/check.log'
+    shell: logged('{ENGINE} check {D}', touch='{output}')
+
 
 # one gen rule and one ver rule per material: Snakemake (8.30) accepts only constant priorities, so each material gets
 # its own rules with its claim and its critical-path priority. A ver has its gen's priority, so that it runs as soon as

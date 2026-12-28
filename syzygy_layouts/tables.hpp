@@ -1282,6 +1282,18 @@ public:
 
         std::uint64_t begin(std::uint32_t b) const { return b < T.num_pages ? std::uint64_t(T.pri[b]) : T.positions; }  // the first position of page b
 
+        // whether page b has the CRC32C written in it, at the end of its header (computed with those 4 bytes zero)
+        bool sound(std::uint32_t b) const
+        {
+                std::uint8_t const* const page = T.dat + std::size_t(b) * 4096;
+                std::size_t const end = (T.H == Header::eliasfano ? page[0] : fixed_hdr_) * T.C;
+                if (end < 4 || end > 4096) return false;
+                std::uint32_t stored;
+                std::memcpy(&stored, page + end - 4, 4);
+                std::array<std::uint8_t, 4> const zeros{};
+                return crc32c(page + end, 4096 - end, crc32c(zeros.data(), 4, crc32c(page, end - 4))) == stored;
+        }
+
         // the values of the positions of page b to out, one after the other
         bool page(std::uint32_t b, std::uint8_t* out, std::string* why = nullptr) const
         {
@@ -1310,12 +1322,7 @@ public:
                         }
                 }
                 starts.push_back(total);
-                std::uint32_t stored, zero = 0;
-                std::memcpy(&stored, page + hdr * T.C - 4, 4);
-                std::array<std::uint8_t, 4096> copy;
-                std::memcpy(copy.data(), page, 4096);
-                std::memcpy(copy.data() + hdr * T.C - 4, &zero, 4);
-                if (crc32c(copy.data(), 4096) != stored) return fail("page CRC");
+                if (!sound(b)) return fail("page CRC");
                 std::vector<std::uint8_t> bits(T.C + 16, std::uint8_t(0));     // a line, zeros after it
                 for (std::size_t j = 0; j + 1 < starts.size(); ++j) {
                         if (starts[j + 1] <= starts[j] || starts[j + 1] > total) return fail("line starts not increasing");

@@ -66,7 +66,7 @@
 //                                                            positions, groups, the largest group, MB needed (rung 0);
 //                                                            run once by a database project's configure step (plan:
 //                                                            the same, its old name)
-//        tbgen check <dir> <name>                           the integrity of a material's probe files (name as the
+//        tbgen check <dir> [<name>]                         the integrity of a material's probe files (name as the
 //                                                            store's, np-wp-bp-wm-bm): the tag, the XXH64 at the end and
 //                                                            the package's structure. Exit 0 ok, 1 damaged, 77 not built
 //                                                            (ctest's SKIP_RETURN_CODE)
@@ -505,6 +505,34 @@ std::uint16_t value_from_successors(Pos const& p)
                 first = false;
                 return true;
         });
+        return best;
+}
+
+// the same, the outcomes of the moves into finished materials first, and of those only the depths that count: the wins'
+// if there are any, the losses' if every move loses. reads: room for the moves, kept from one position to the next
+std::uint16_t value_from_successors(Pos const& p, std::vector<std::pair<InputSlot, std::uint8_t>>& reads)
+{
+        reads.clear();
+        bool any = false, won = false, drawn = false;
+        std::uint16_t best = loss(0);
+        auto const add = [&](std::uint16_t x) {
+                best = any ? better(best, x) : x;
+                any = true;
+        };
+        ludi_moves::for_each_move(p, [&](Move const& mv) {
+                Input const* const in = wins_at_once(p, mv) || goal_move(p, mv) || (mv.next.m[mv.next.stm] | mv.next.k[mv.next.stm]).empty() ? nullptr : g_inputs.find(material_of(mv.next));
+                if (!in) { add(move_value(p, mv)); return true; }
+                InputSlot const at = input_slot(*in, mv.next);
+                std::uint8_t const w = at.outcome();
+                won |= w == WDL_LOSS;
+                drawn |= w == WDL_DRAW;
+                reads.emplace_back(at, w);
+                return true;
+        });
+        if (!any && reads.empty()) return no_move_value();
+        if (won) { for (auto const& [at, w] : reads) if (w == WDL_LOSS) add(win(at.depth())); }
+        else if (drawn) add(0);
+        else if (!any || is_loss(best)) for (auto const& [at, w] : reads) add(loss(at.depth()));
         return best;
 }
 
@@ -2354,6 +2382,7 @@ void open_inputs(std::string const& dir, Material c)
                         mat_index(mirror_of(m));
                         std::string why;
                         if (!open_full_file(dir, m, &why)) { std::cerr << why << std::endl; std::exit(1); }
+                        for (auto const& file : g_full_files.at(m).K.files) file.prefetch(0, file.size());      // what is not in memory
                 }
                 return;
         }
@@ -2702,7 +2731,8 @@ bool tbver_material(std::string const& dir, Material c, ExecutionPolicy const& p
 
 // check <dir> <name>: the integrity of a material's two probe files, without its values (a database project's ctest):
 // each file's size against its header, the XXH64 at the end against its bytes, the tag (rules, objective, board, kind),
-// and the package's structure as a probe opens it. 0 both sound, 1 damaged or only one there, 77 neither (not built yet)
+// and the package's structure as a probe opens it. The files are read from the disk, not from the system's cache (where that
+// can be asked for). check <dir>: every file of the store. 0 both sound, 1 damaged or only one there, 77 neither (not built yet)
 int check_material(std::string const& dir, std::string const& name)
 {
         int np = 0, wp = 0, bp = 0, wm = 0, bm = 0;
@@ -2717,9 +2747,12 @@ int check_material(std::string const& dir, std::string const& name)
         bool ok = true;
         for (std::string const kind : { "dtm", "wdl" }) {
                 std::string const path = probe_path(dir, m, kind);
-                std::ifstream in(path, std::ios::binary);
+                drop_from_cache(path);
+                std::ifstream in(path, std::ios::binary | std::ios::ate);
                 if (!in) { std::cout << "check " << name << ": " << path << " missing" << std::endl; ok = false; continue; }
-                std::vector<std::uint8_t> const bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                std::vector<std::uint8_t> bytes(std::size_t(in.tellg()));
+                in.seekg(0);
+                if (!in.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(bytes.size()))) { std::cout << "check " << name << ": cannot read " << path << std::endl; ok = false; continue; }
                 sl::PackHeader h{};
                 if (bytes.size() < sizeof h + 8) { std::cout << "check " << name << ": " << path << " too short" << std::endl; ok = false; continue; }
                 std::memcpy(&h, bytes.data(), sizeof h);
@@ -2737,8 +2770,39 @@ int check_material(std::string const& dir, std::string const& name)
         return ok ? 0 : 1;
 }
 
+int check_store(std::string const& dir)
+{
+        std::set<std::string> names;
+        for (std::string const kind : { "dtm", "wdl" })
+                if (std::filesystem::is_directory(dir + "/" + kind))
+                        for (auto const& e : std::filesystem::directory_iterator(dir + "/" + kind))
+                                if (e.path().extension() == "." + kind) names.insert(e.path().stem().string());
+        auto const bad = std::ranges::count_if(names, [&](std::string const& n) { return check_material(dir, n) != 0; });
+        std::cout << "check: " << names.size() << " materials, " << bad << " not sound" << std::endl;
+        return names.empty() ? 77 : bad == 0 ? 0 : 1;
+}
+
+// whether every page of c's input files has the CRC written in it: a page that went bad after its material's ver gives c's
+// gen and ver the same wrong values. After c's gen, so that a page that went bad during it counts too
+template<class ExecutionPolicy>
+bool sound_inputs(Material c, ExecutionPolicy const& policy)
+{
+        return std::ranges::all_of(successors_of(c), [&](Material const m) {
+                FullFile const& f = g_full_files.at(m);
+                return std::ranges::all_of(f.K.tables, [&](sl::Table const& T) {
+                        if (T.is_const) return true;
+                        sl::Decoder const decode(T);
+                        std::vector<std::uint32_t> pages(T.num_pages);
+                        std::iota(pages.begin(), pages.end(), 0u);
+                        bool const ok = std::all_of(policy, pages.begin(), pages.end(), [&](std::uint32_t b) { return decode.sound(b); });
+                        if (!ok) std::cerr << probe_path(g_dir, m, "full") << ": page CRC" << std::endl;
+                        return ok;
+                });
+        });
+}
+
 // ver of material c with the full files (the default; EGDB_FULL=0: tbver_material). (1) The successor check: c's values read from its full file
-// (full/<name>.full, every position), and every position of both sides to move, the capture positions too, against its
+// (full/<name>.full, every position), and every position stored, the capture positions too, against its
 // moves: into c from those values, into the other materials from their full files (one read each, verified by their own
 // vers). (2) The final files: at every position without a capture, the .dtm holds the full file's depth index and the
 // .wdl its outcome (a comparison, no moves: the search resolves a capture position through its captures, into smaller
@@ -2757,6 +2821,7 @@ bool tbver_full_material(std::string const& dir, Material c, ExecutionPolicy con
         open_inputs(dir, c);                                    // g_full: the full files of the materials one move leads into
         std::string why;
         if (!open_full_file(dir, c, &why) || !open_depth_files(dir, c, &why)) { std::cerr << why << std::endl; return false; }
+        if (!sound_inputs(c, policy)) return false;
         g_current = c;
         g_frozen = true;
         ByteSink sink(c, mi);
@@ -2784,14 +2849,16 @@ bool tbver_full_material(std::string const& dir, Material c, ExecutionPolicy con
                 });
         }
         auto const t1 = std::chrono::steady_clock::now();
-        // (1) every position of both sides to move against its moves
-        for (int s : { 0, 1 })
+        // (1) every position stored against its moves. (EGDB_TBVER_BOTH=1, a test of the mirror image: of a one-sided material
+        // the other side to move too, the same values)
+        for (int s = 0; s < (std::getenv("EGDB_TBVER_BOTH") ? 2 : ns); ++s)
                 against_moves = against_moves + reduce_blocks<Tally>(policy, size, [&](std::uint64_t a, std::uint64_t b) {
                         Tally t;
+                        std::vector<std::pair<InputSlot, std::uint8_t>> reads;
                         for (std::uint64_t i = a; i < b; ++i) {
                                 Pos p;
                                 mi.pos(i, s, p);
-                                std::uint16_t const v = probe(p), sv = value_from_successors(p);
+                                std::uint16_t const v = probe(p), sv = value_from_successors(p, reads);
                                 if (v != sv && t.depths++ < 3) std::cerr << "S " << fen_of(p) << " full " << show_value(v) << " from its moves " << show_value(sv) << std::endl;
                                 ++t.compared;
                         }
@@ -3205,6 +3272,7 @@ int main(int argc, char* argv[])
                 return 0;
         }
         if (a.size() == 3 && a[0] == "check") return check_material(a[1], a[2]);
+        if (a.size() == 2 && a[0] == "check") return check_store(a[1]);
         if (a.size() >= 3 && (a[0] == "configure" || a[0] == "plan") && parse_metric(a[2])) {
                 g_full = full_from_env();
                 // the needs are the engine's (bits=, primary=wdl as for build)
