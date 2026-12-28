@@ -247,9 +247,8 @@ struct ThreadLimit {
 };
 int g_threads = 1;                                              // the threads of this run
 bool g_frozen = false;                                          // during the passes of a build: the probe files are only read
-// The full files (full/<name>.full, every position, the capture positions too: the outcomes, and the depths of the wins
-// and losses), on for build, tbver and plan unless EGDB_FULL=0: a gen reads the full files of the materials its moves
-// lead into, and nothing else (a lookup is a read of the outcome and at most one of the depth, never a capture search), and writes its own beside the final .dtm and .wdl; ver checks the full file against
+// The full files (full/<name>.full: the depth of every position, the capture positions and the draws too), on for build, tbver and plan unless EGDB_FULL=0: a gen reads the full files of the materials its moves
+// lead into, and nothing else (a lookup is one read, never a capture search), and writes its own beside the final .dtm and .wdl; ver checks the full file against
 // the moves and the final files against the full file. They are intermediate: the Snakefile removes one once every job
 // that reads it is done. The other commands (probe, checkall, full) read the final files
 bool g_full = false;
@@ -414,21 +413,13 @@ std::uint16_t move_value_of_outcome(Pos const& p, Move const& mv, std::uint8_t w
 bool g_inputs_in_memory = false;                                // every input decoded in memory (flatten_inputs)
 
 // Where the values of a finished material are, for the exits of the one being built: in its full file, mapped, the
-// outcome and the depth of every slot a read each. A direct table by the numbers of pieces, for a material and for its
+// depth index of every slot, which tells a win, a draw or a loss too, in one read. A direct table by the numbers of pieces, for a material and for its
 // mirror (Inputs)
 struct Input {
         MatIndex const* index = nullptr;
-        std::array<sl::Table const*, 2> wdl{}, dtm{};           // per side to move of the stored material
+        std::array<sl::Table const*, 2> side{};                 // per side to move of the stored material
         bool mirrored = false;                                  // the stored material is the mirror
         bool one = false;                                       // one-sided: with Black to move the mirror image is stored
-};
-// a slot of an input: its outcome, and the depth of a win or a loss (the full file's .dtm leaves out the draws)
-struct InputSlot {
-        sl::Table const* wdl;
-        sl::Table const* dtm;
-        std::uint64_t slot;
-        std::uint8_t outcome() const { return std::uint8_t(wdl->fn(*wdl, slot)); }
-        int depth() const { return int(dtm->fn(*dtm, slot)); }
 };
 class Inputs {
         std::size_t radix_ = 0;
@@ -449,17 +440,11 @@ public:
         }
 } g_inputs;
 
-InputSlot input_slot(Input const& in, Pos const& p0)
-{
-        Pos const p = in.mirrored || (in.one && p0.stm == 1) ? mirror(p0) : p0;
-        std::size_t const s = std::size_t(p.stm);
-        return { in.wdl[s], in.dtm[s], in.index->index(p) };
-}
-
 std::uint16_t input_value(Input const& in, Pos const& p0)
 {
-        InputSlot const at = input_slot(in, p0);
-        return at.outcome() == WDL_DRAW ? std::uint16_t(0) : from_depth(Metric::dtm, at.depth(), 0);
+        Pos const p = in.mirrored || (in.one && p0.stm == 1) ? mirror(p0) : p0;
+        sl::Table const& T = *in.side[std::size_t(p.stm)];
+        return from_depth(Metric::dtm, int(T.fn(T, in.index->index(p))), 0);
 }
 
 // the value of a position for the side to move: the material being built from its sink, a finished one from its .dtm file
@@ -505,34 +490,6 @@ std::uint16_t value_from_successors(Pos const& p)
                 first = false;
                 return true;
         });
-        return best;
-}
-
-// the same, the outcomes of the moves into finished materials first, and of those only the depths that count: the wins'
-// if there are any, the losses' if every move loses. reads: room for the moves, kept from one position to the next
-std::uint16_t value_from_successors(Pos const& p, std::vector<std::pair<InputSlot, std::uint8_t>>& reads)
-{
-        reads.clear();
-        bool any = false, won = false, drawn = false;
-        std::uint16_t best = loss(0);
-        auto const add = [&](std::uint16_t x) {
-                best = any ? better(best, x) : x;
-                any = true;
-        };
-        ludi_moves::for_each_move(p, [&](Move const& mv) {
-                Input const* const in = wins_at_once(p, mv) || goal_move(p, mv) || (mv.next.m[mv.next.stm] | mv.next.k[mv.next.stm]).empty() ? nullptr : g_inputs.find(material_of(mv.next));
-                if (!in) { add(move_value(p, mv)); return true; }
-                InputSlot const at = input_slot(*in, mv.next);
-                std::uint8_t const w = at.outcome();
-                won |= w == WDL_LOSS;
-                drawn |= w == WDL_DRAW;
-                reads.emplace_back(at, w);
-                return true;
-        });
-        if (!any && reads.empty()) return no_move_value();
-        if (won) { for (auto const& [at, w] : reads) if (w == WDL_LOSS) add(win(at.depth())); }
-        else if (drawn) add(0);
-        else if (!any || is_loss(best)) for (auto const& [at, w] : reads) add(loss(at.depth()));
         return best;
 }
 
@@ -1065,7 +1022,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         auto const t0 = std::chrono::steady_clock::now();
         // an exit into a finished material: its outcome first, its depth only where it counts. (Not with the final files
         // decoded in memory: there a lookup has both in one)
-        bool const staged = ord && X && g_metric == Metric::dtm && (g_full || !g_inputs_in_memory);
+        bool const staged = ord && X && g_metric == Metric::dtm && !g_full && !g_inputs_in_memory;
         for (int stm = 0; stm < n_tables; ++stm) {
                 Table const& t = table[std::size_t(stm)];
                 auto const& cells = t.cells;
@@ -1079,9 +1036,8 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         int md = 0;
                         std::uint64_t n_loss = 0, n_win = 0, n_draw = 0;
                         std::uint64_t const lo0 = lo;
-                        // the exits of a position into the finished materials and the outcomes they lead to: from the
-                        // full files with the slot of the depth, from the final files with the move
-                        std::vector<std::pair<InputSlot, std::uint8_t>> slots;
+                        // from the final files, the exits of a position into the finished materials and the outcomes they
+                        // lead to; from the full files a read gives the depth at once
                         std::vector<std::pair<Move, std::uint8_t>> exits;
                         std::vector<std::uint16_t> sdepth;
                         std::array<std::uint64_t, 8> wins_at{};         // this block's wins of depths below 8, the rest singly
@@ -1093,27 +1049,17 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                         else if (is_loss(x)) l = std::max(l, plies(x));
                                         else drawn = true;
                                 };
-                                slots.clear();
                                 exits.clear();
                                 auto const [any, in] = ludi_moves::for_each_exit(p, men_inside(), [&](Move const& mv) {
                                         // a man move inside the material leads to a group in the sink, the others to files
                                         if (!staged || (mv.captured.empty() && !is_promotion(p, mv)) || goal_move(p, mv) || wins_at_once(p, mv)) add(exit_value(p, mv));
-                                        else if (!g_full) exits.push_back({ mv, probe_file_wdl(mv.next) });
-                                        else if (Input const* const input = g_inputs.find(material_of(mv.next))) {
-                                                InputSlot const at = input_slot(*input, mv.next);
-                                                slots.push_back({ at, at.outcome() });
-                                        }
-                                        else add(exit_value(p, mv));            // the last piece captured
+                                        else exits.push_back({ mv, probe_file_wdl(mv.next) });
                                 });
                                 // the depths of the wins if there are any, of the losses only if every move loses
-                                auto const read = [&](auto const& reads, auto const& value) {
-                                        bool won = false;
-                                        for (auto const& [at, w] : reads) { won |= w == WDL_LOSS; drawn |= w == WDL_DRAW; }
-                                        if (won) { for (auto const& [at, w] : reads) if (w == WDL_LOSS) add(value(at, w)); }
-                                        else if (wn == INF && !drawn && !in) for (auto const& [at, w] : reads) add(value(at, w));
-                                };
-                                if (!slots.empty()) read(slots, [](InputSlot const& at, std::uint8_t w) { return w == WDL_LOSS ? win(at.depth()) : loss(at.depth()); });
-                                if (!exits.empty()) read(exits, [&](Move const& mv, std::uint8_t w) { return move_value_of_outcome(p, mv, w); });
+                                bool won = false;
+                                for (auto const& [mv, w] : exits) { won |= w == WDL_LOSS; drawn |= w == WDL_DRAW; }
+                                if (won) { for (auto const& [mv, w] : exits) if (w == WDL_LOSS) add(move_value_of_outcome(p, mv, w)); }
+                                else if (wn == INF && !drawn && !in) for (auto const& [mv, w] : exits) add(move_value_of_outcome(p, mv, w));
                                 if (!any) {                                     // no move: the objective's end of the game
                                         if (GIVEAWAY) { cells.put(id, win_code(0)); ++n_win; ++wins_at[0]; }
                                         else { cells.put(id, loss_code(0)); ++n_loss; }
@@ -1155,12 +1101,6 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         std::atomic_ref(g_stats.pass0).fetch_add(seconds_since(t0), std::memory_order_relaxed);
         auto const t1 = std::chrono::steady_clock::now();
 
-        // the value of an exit known to lose: into a finished material the depth is enough
-        auto const losing_exit = [&](Pos const& p, Move const& mv) -> std::uint16_t {
-                if (g_full && is_promotion(p, mv) && !goal_move(p, mv))
-                        if (Input const* const input = g_inputs.find(material_of(mv.next))) return loss(input_slot(*input, mv.next).depth());
-                return move_value(p, mv);
-        };
         // rtbgen's check_loss: every move inside to an opened win. Ordered: the depth from the slowest of them and of the
         // exits; in time (e <= ply) it marks its wins at once, a deeper loss waits for its ply. Unordered: LOST at once
         auto const check_loss = [&](Table const& own, Table const& other, std::uint64_t q, int ply) -> bool {
@@ -1186,7 +1126,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 if (!ord) { cells.put(q, LOST); mark_wins(other, w, 0); return true; }
                 int e = worst + 1;
                 if (X)          // the exits all lose (else pass 0 wrote a win or EXIT_DRAW)
-                        ludi_moves::for_each_quiet_exit(p, men_inside(), [&](Move const& mv) { e = std::max(e, plies(losing_exit(p, mv))); });
+                        ludi_moves::for_each_quiet_exit(p, men_inside(), [&](Move const& mv) { e = std::max(e, plies(move_value(p, mv))); });
                 cells.put(q, loss_code(e));
                 if (e <= ply) mark_wins(other, w, e);
                 else note_depth(e + 1);
@@ -1436,7 +1376,6 @@ void solve_group(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPolicy
         else solve_group_engine<eng::Bytes>(g, sink, policy, g_eng, alone);
 }
 
-
 // ---------------------------------------------------------------- one material
 
 std::uint64_t g_mem_mb = 0;                                     // the job's memory claim in MB (0: none)
@@ -1586,7 +1525,7 @@ void write_stats(std::string const& dir, Material c, MatIndex const& mi, Value c
 // the files of a material (below): their sub-tables, a RePair grammar per file and side to move, one at a time (each
 // on the run's threads), then the files packed from them at once
 struct SubTables {
-        std::array<std::vector<sl::Packed>, 4> t;               // the full file's depths, the .dtm, the .wdl, the full file's outcomes: per side to move (empty: not built)
+        std::array<std::vector<sl::Packed>, 3> t;               // the full file, the .dtm, the .wdl: per side to move (empty: not built)
         bool together = false;                                  // built side by side, each on all the threads too; else one at a time
         int kept = -1;                                          // the only side of the .dtm built (-1: both)
         std::uint64_t left_out = 0;                             // the capture positions the .dtm and .wdl leave out (both sides)
@@ -1632,7 +1571,6 @@ void reset_peak_rss() { reset_peak_resident(); }
 
 // the resident set now, in bytes
 std::uint64_t rss_bytes() { return resident_bytes(); }
-
 
 // gen of material c: its values in memory (the 8-bit sink; group files at rung 1), the materials its moves lead into
 // read from their .dtm files, then its two probe files from the values in memory. No files besides the probe files
@@ -1734,13 +1672,13 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         // the probe files, from the values in memory (as rtbgen compresses its tables before it exits): the full
         // file (for the gens and vers that read c, and c's own ver), then the sub-tables of the .dtm, White then Black to
         // move, then the .wdl's, each grammar on the run's threads in a byte per position; then the files. The sub-tables
-        // of the full file are built side by side, and then those of the probe files, where the claim has room for four:
+        // of the full file are built side by side, and then those of the probe files, where the claim has room for three:
         // one alone does not keep every thread busy. A line each in the log, as each sub-table is done
         auto const tw = std::chrono::steady_clock::now();
         reset_peak_rss();
         SubTables st;
         MemoryNeed const need = memory_need(c);
-        st.together = is_parallel_policy<ExecutionPolicy> && 3 * need.table <= input_room(need);
+        st.together = is_parallel_policy<ExecutionPolicy> && 2 * need.table <= input_room(need);
         std::printf("%s writing: the sub-tables %s on %d threads (resident %s MB)\n", rtb::date_time().c_str(), st.together ? "side by side" : "one at a time", g_threads,
                     thousands(rss_bytes() >> 20).c_str());
         write_log_head();
@@ -2059,8 +1997,7 @@ void write_bytes(std::string const& path, std::vector<std::uint8_t> const& bytes
 // The write log: a line per sub-table as its grammar is built (the file, the side to move, the slots, the capture
 // positions left out, the values that occur, the sub-table's bytes, bits per slot and slots per byte, the time), then a line
 // for the files (the same of both sides: the capture positions count, so the full file, .dtm and .wdl compare)
-char const* const file_kind[3] = { "full", "dtm", "wdl" };
-char const* const table_kind[4] = { "f.dtm", "dtm", "wdl", "f.wdl" };          // as SubTables::t
+char const* const file_kind[3] = { "full", "dtm", "wdl" };      // as SubTables::t
 // positions per byte: two decimals below 100, else whole with thousands separators (a constant sub-table: millions)
 std::string per_byte(std::uint64_t positions, std::uint64_t bytes)
 {
@@ -2075,17 +2012,19 @@ void write_log_head()
 
 std::uint64_t sub_table_bytes(sl::Packed const& p) { return p.dat.size() + p.gra.size() + p.huf.size() + 8 * (p.pri.size() + p.top.size()); }
 
-// a sub-table of kind k (SubTables::t) for side s from its terminals (source) and their values; logged
+// a sub-table of kind k (SubTables::t) for side s from its terminals (source) and their values; logged. Huffman codes make
+// the .dtm small; the .wdl and the full file have fixed 12-bit codes, which are read faster: a gen spends most of its time
+// reading full files
 void sub_table(Material c, int k, int s, rpvf::RangeSource const& source, std::uint64_t left_out, std::vector<std::uint16_t> const& value, SubTables& out)
 {
         std::uint64_t const size = mat_index(c).size;
         auto const t = std::chrono::steady_clock::now();
         rpvf::PairStats st;
         sl::Packed& p = out.t[std::size_t(k)][std::size_t(s)];          // its slot (sub_tables_of: one per side to move)
-        p = pg_build(source, size, value, k < 2, probe_name(c), st);
+        p = pg_build(source, size, value, k == 1, probe_name(c), st);
         double const sec = seconds_since(t);
         std::uint64_t const bytes = sub_table_bytes(p);
-        std::printf("%s %5s %4s %15s %15s %6zu %15s %8.3f %9s %10.3f %13s\n", rtb::date_time().c_str(), table_kind[k], s ? "B" : "W", thousands(size).c_str(),
+        std::printf("%s %5s %4s %15s %15s %6zu %15s %8.3f %9s %10.3f %13s\n", rtb::date_time().c_str(), file_kind[k], s ? "B" : "W", thousands(size).c_str(),
                     thousands(left_out).c_str(), value.size(), thousands(bytes).c_str(), 8.0 * double(bytes) / double(std::max<std::uint64_t>(size, 1)),
                     per_byte(size, bytes).c_str(), sec,
                     thousands(std::uint64_t(double(size) / std::max(sec, 1e-6))).c_str());
@@ -2117,7 +2056,7 @@ void for_each_chunk(Depths const& depths, int side, std::uint64_t lo, std::uint6
 }
 
 // The sub-tables of the final files (captures = false) or of the full file (true: the capture positions are stored too).
-// The .dtm of either leaves out the draws, for the .wdl has them
+// The .dtm leaves out the draws, for the .wdl has them; the full file is one table of depths with the draws in it
 template<class Depths, class ExecutionPolicy>
 void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& policy, bool captures, SubTables& out)
 {
@@ -2194,11 +2133,11 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
         std::array<std::uint8_t, 4> wrank{};
         for (std::uint8_t w = 0; w < 4; ++w) if (seen_w >> w & 1) { wrank[w] = std::uint8_t(wval.size()); wval.push_back(w); }
         for (std::size_t d = 0; d < DEPTHS; ++d) {
-                if (d > 0 && all.has(d)) { dterm[d] = std::uint8_t(dval.size()); dval.push_back(std::uint16_t(d)); }
+                if ((captures || d > 0) && all.has(d)) { dterm[d] = std::uint8_t(dval.size()); dval.push_back(std::uint16_t(d)); }
                 wterm[d] = wrank[outcome[d]];
         }
         if (dval.empty()) dval.push_back(0);                    // no win and no loss: a constant
-        // a source of the terminals of side s, term[d] that of depth index d, for the .dtm (k = 0) or the .wdl (k = 1); a
+        // a source of the terminals of side s, term[d] that of depth index d, without the draws (k = 0) or with them (k = 1); a
         // don't-care repeats the terminal of the last stored slot before it (before the first stored slot: that slot's)
         auto const source = [&](int s, std::size_t k, std::array<std::uint8_t, DEPTHS> const& term) {
                 return [&, s, k](std::uint64_t lo, std::uint64_t hi, std::uint8_t* terminals) {
@@ -2215,16 +2154,16 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
                         });
                 };
         };
-        int const kd = captures ? 0 : 1, kw = captures ? 3 : 2;
         std::vector<std::pair<int, int>> tables;                // (kind, side to move)
-        for (int k : { kd, kw }) {
+        for (int k = captures ? 0 : 1; k < (captures ? 1 : 3); ++k) {
                 out.t[std::size_t(k)].resize(std::size_t(ns));
                 for (int s = 0; s < ns; ++s) if (k != 1 || out.kept < 0 || s == out.kept) tables.emplace_back(k, s);
         }
         auto const build = [&](std::pair<int, int> const& t) {
                 auto const [k, s] = t;
                 Held const& h = held[std::size_t(s)];
-                if (k == kd) sub_table(c, k, s, source(s, 0, dterm), h.left + h.draws, dval, out);
+                if (k == 0) sub_table(c, k, s, source(s, 1, dterm), 0, dval, out);
+                else if (k == 1) sub_table(c, k, s, source(s, 0, dterm), h.left + h.draws, dval, out);
                 else sub_table(c, k, s, source(s, 1, wterm), h.left, wval, out);
         };
         if (out.together) std::for_each(policy, tables.begin(), tables.end(), build);
@@ -2237,7 +2176,7 @@ void probe_sub_tables(Material c, Depths const& depths, ExecutionPolicy const& p
         sub_tables_from(c, depths, policy, false, out);
 }
 
-// The full file of material c, full/<name>.full: the outcome and the depth of every slot, the capture positions too,
+// The full file of material c, full/<name>.full: the depth index of every slot, the capture positions and the draws too,
 // both sides to move, for the gens and the vers that read c. The final .dtm then needs one side: the one whose depths
 // are the smaller here
 template<class Depths, class ExecutionPolicy>
@@ -2260,7 +2199,6 @@ FileBytes write_files(std::string const& dir, Material c, SubTables const& st)
                 std::vector<sl::PackItem> items;
                 for (std::size_t s = 0; s < tk.size(); ++s)
                         if (k != 1 || st.kept < 0 || int(s) == st.kept) items.push_back({ std::uint32_t(k == 2 ? 0 : 1), std::uint32_t(s), &tk[s] });
-                if (k == 0) for (std::size_t s = 0; s < tk.size(); ++s) items.push_back({ 0, std::uint32_t(s), &st.t[3][s] });
                 std::vector<std::uint8_t> bytes = sl::pack(items);
                 seal_probe_file(bytes, file_kind[k]);
                 write_bytes(probe_path(dir, c, file_kind[k]), bytes);
@@ -2308,7 +2246,7 @@ struct FlatTable {
 };
 struct ProbeFile { sl::Package K; std::array<sl::Table const*, 2> side{}, wdl{}; mutable std::array<FlatTable, 2> flat; bool in_memory = false; };
 std::map<std::pair<Material, int>, ProbeFile> g_files;          // (material, 0: .dtm, 1: .wdl); opened before the passes, then only read
-struct FullFile { sl::Package K; std::array<sl::Table const*, 2> wdl{}, dtm{}; };
+struct FullFile { sl::Package K; std::array<sl::Table const*, 2> side{}; };
 std::map<Material, FullFile> g_full_files;                      // the same, the full files
 
 // a mapped package's tag against that of its kind, and its tables made ready to read
@@ -2332,10 +2270,10 @@ bool open_full_file(std::string const& dir, Material m, std::string* why)
         if (!sl::open_package(path, f.K, why) || !ready_package(f.K, path, "full", why)) return fail(*why);
         for (std::size_t i = 0; i < f.K.dir.size(); ++i) {
                 sl::PackEntry const& e = f.K.dir[i];
-                if (e.kind > 1 || e.side >= std::uint32_t(sides(m)) || (!e.is_const && e.positions != mat_index(m).size)) return fail(path + ": an unexpected sub-table");
-                (e.kind == 0 ? f.wdl : f.dtm)[e.side] = &f.K.tables[i];
+                if (e.kind != 1 || e.side >= std::uint32_t(sides(m)) || f.side[e.side] || (!e.is_const && e.positions != mat_index(m).size)) return fail(path + ": an unexpected sub-table");
+                f.side[e.side] = &f.K.tables[i];
         }
-        for (std::size_t s = 0; s < std::size_t(sides(m)); ++s) if (!f.wdl[s] || !f.dtm[s]) return fail(path + ": a sub-table is missing");
+        for (std::size_t s = 0; s < std::size_t(sides(m)); ++s) if (!f.side[s]) return fail(path + ": a sub-table is missing");
         return true;
 }
 
@@ -2481,7 +2419,7 @@ void Inputs::open(Material c)
         table_.assign(radix_ * radix_ * radix_ * radix_, {});
         for (Material const m : successors_of(c)) {
                 FullFile const& f = g_full_files.at(m);
-                Input in{ .index = &mat_index(m), .wdl = f.wdl, .dtm = f.dtm, .one = one_sided(m) };
+                Input in{ .index = &mat_index(m), .side = f.side, .one = one_sided(m) };
                 table_[key(m)] = in;
                 if (Material const w = mirror_of(m); !stored(w)) { in.mirrored = true; table_[key(w)] = in; }
         }
@@ -2511,34 +2449,17 @@ bool beyond_byte(sl::Table const& T)
         return std::ranges::any_of(T.g.val12, [](std::uint16_t v) { return v != 0xffff && v > 254; });
 }
 
-// the depth index of every slot from a sub-table of depths and the outcomes w, 0 at the draws: a byte each, or two if a
-// depth is beyond a byte
+// every value of a sub-table of depths: a byte each, or two if one is beyond a byte
 template<class ExecutionPolicy>
-bool decode_depth_table(sl::Table const& T, std::vector<std::uint8_t> const& w, FlatTable& F, ExecutionPolicy const& policy, std::string* why)
+bool decode_depth_table(sl::Table const& T, std::uint64_t size, FlatTable& F, ExecutionPolicy const& policy, std::string* why)
 {
-        std::uint64_t const size = w.size();
-        bool const wide = beyond_byte(T);
-        if (wide) {
-                if (!T.is_const && T.positions != size) { *why = "a sub-table of the wrong size"; return false; }
-                F.v16.assign(size, std::uint16_t(T.is_const ? T.const_value : 0));
-        }
-        else if (!decode_bytes(T, size, F.v8, policy, why)) return false;
-        for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {
-                for (std::uint64_t i = a; i < b; ++i) {
-                        if (w[i] == WDL_DRAW) { if (wide) F.v16[i] = 0; else F.v8[i] = 0; }
-                        else if (wide && !T.is_const) F.v16[i] = std::uint16_t(T.fn(T, i));      // one at a time
-                }
+        if (!beyond_byte(T)) return decode_bytes(T, size, F.v8, policy, why);
+        if (!T.is_const && T.positions != size) { *why = "a sub-table of the wrong size"; return false; }
+        F.v16.assign(size, std::uint16_t(T.is_const ? T.const_value : 0));
+        if (!T.is_const) for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {
+                for (std::uint64_t i = a; i < b; ++i) F.v16[i] = std::uint16_t(T.fn(T, i));      // one at a time
         });
         return true;
-}
-
-// c's own full file, the depth indices of side s
-template<class ExecutionPolicy>
-bool read_full_file(Material c, int s, FlatTable& out, ExecutionPolicy const& policy, std::string* why)
-{
-        FullFile const& f = g_full_files.at(c);
-        std::vector<std::uint8_t> w;
-        return decode_bytes(*f.wdl[std::size_t(s)], mat_index(c).size, w, policy, why) && decode_depth_table(*f.dtm[std::size_t(s)], w, out, policy, why);
 }
 
 // the depth index of every slot of side s of a finished material from its .dtm and .wdl files, 0 at the draws (a capture
@@ -2550,7 +2471,13 @@ bool decode_depths(Material m, int s, FlatTable& F, ExecutionPolicy const& polic
         ProbeFile const& f = g_files.find({ m, 0 })->second;
         std::vector<std::uint8_t> w;
         if (!decode_bytes(*f.wdl[std::size_t(s)], size, w, policy, why)) return false;
-        if (sl::Table const* const T = f.side[std::size_t(s)]) return decode_depth_table(*T, w, F, policy, why);
+        if (sl::Table const* const T = f.side[std::size_t(s)]) {
+                if (!decode_depth_table(*T, size, F, policy, why)) return false;
+                for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {        // the draws, which the .dtm leaves out
+                        for (std::uint64_t i = a; i < b; ++i) if (w[i] == WDL_DRAW) F.put(i, 0);
+                });
+                return true;
+        }
         F.v16.assign(size, 0);                                  // the side dropped: each position from its moves
         for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {
                 for (std::uint64_t i = a; i < b; ++i) {
@@ -2831,7 +2758,7 @@ bool tbver_full_material(std::string const& dir, Material c, ExecutionPolicy con
         // c's values from its full file, into the sink
         for (int s = 0; s < ns; ++s) {
                 FlatTable f;
-                if (!read_full_file(c, s, f, policy, &why)) { std::cerr << probe_name(c) << " full: " << why << std::endl; return false; }
+                if (!decode_depth_table(*g_full_files.at(c).side[std::size_t(s)], size, f, policy, &why)) { std::cerr << probe_name(c) << " full: " << why << std::endl; return false; }
                 if (char const* e = std::getenv("EGDB_TBVER_FAULT"); e && s == 0) {
                         bool const at_capture = std::getenv("EGDB_TBVER_FAULT_CAPTURE") && *std::getenv("EGDB_TBVER_FAULT_CAPTURE") == '1';
                         for (std::uint64_t k = 0; k < size; ++k) {
@@ -2854,11 +2781,10 @@ bool tbver_full_material(std::string const& dir, Material c, ExecutionPolicy con
         for (int s = 0; s < (std::getenv("EGDB_TBVER_BOTH") ? 2 : ns); ++s)
                 against_moves = against_moves + reduce_blocks<Tally>(policy, size, [&](std::uint64_t a, std::uint64_t b) {
                         Tally t;
-                        std::vector<std::pair<InputSlot, std::uint8_t>> reads;
                         for (std::uint64_t i = a; i < b; ++i) {
                                 Pos p;
                                 mi.pos(i, s, p);
-                                std::uint16_t const v = probe(p), sv = value_from_successors(p, reads);
+                                std::uint16_t const v = probe(p), sv = value_from_successors(p);
                                 if (v != sv && t.depths++ < 3) std::cerr << "S " << fen_of(p) << " full " << show_value(v) << " from its moves " << show_value(sv) << std::endl;
                                 ++t.compared;
                         }

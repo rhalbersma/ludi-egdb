@@ -28,8 +28,8 @@
 # The tree of a store, dir=<data>/<rules>/<board> (e.g. data/international/6x6), flat:
 #   dtm/<name>.dtm                  the dtm of one side to move (1 + plies; the class from the parity)
 #   wdl/<name>.wdl                  the outcome of each side to move, from the same values
-#   full/<name>.full                intermediate (full=1): every position, the capture positions too: the outcomes and
-#                                   the depths, as in the probe files; removed (Snakemake temp) once m's ver and the gens and vers of every
+#   full/<name>.full                intermediate (full=1): the depth of every position, the capture positions
+#                                   and the draws too, both sides to move; removed (Snakemake temp) once m's ver and the gens and vers of every
 #                                   material that reads it are done (--notemp keeps them)
 #   log/gen/<name>.log              the gen job's log, and <name>.stats (stats=0: not)
 #   log/ver/<name>.log, <name>.ok   the ver job's log, and its marker once the probe files passed

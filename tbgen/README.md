@@ -32,10 +32,9 @@ and `ver_<m>`, interleaved: a material's ver is scheduled as soon as its probe f
 
 * **`tbgen`** (`<toolchain>-tbgen`) builds one material per call, in the order of captures and promotions. It solves
   the material in memory, reading the materials its moves lead into from their **full files**, compressed and mapped,
-  nothing unpacked: the outcome of a move first, its depth only where it counts (of the winning moves if there are any, of
-  the losing ones only if every move loses). At the end it writes, from the values still in memory, its own full file
-  and then its two **probe files**, which the search reads: the grammars side by side where the memory claim has room for four, else one at a time. The `.dtm` gets one side to move
-  only, the one whose depths are the smaller in the full file; the `.wdl` has both. No checks inside.
+  nothing unpacked: one read per move, for the depth tells a win, a draw or a loss too. At the end it writes, from the values still in memory, its own full file
+  and then its two **probe files**, which the search reads: the grammars side by side where the memory claim has room for three, else one at a time. The `.dtm` gets one side to move
+  only, the one whose table is the smaller in the full file; the `.wdl` has both. No checks inside.
 * **`tbver`** (`<toolchain>-tbver`, built from the same source with `-DEGDB_TBVER=1`) verifies one material in two
   steps. First its full file: every position of both sides, the capture positions too, against its moves, read from
   the full files of the materials it leads into and from its own. A table of distances that agrees with every move is
@@ -65,7 +64,7 @@ A store is `<data>/<rules>/<board>` (e.g. `data/international/6x6`), flat:
 |---|---|
 | `dtm/<name>.dtm` | the dtm of each side to move: the result |
 | `wdl/<name>.wdl` | the outcome of each side to move, from the same values |
-| `full/<name>.full` | intermediate: the outcome and the depth index of every position of both sides to move, the capture positions too, in the format of the probe files (the draws only in the outcomes); removed once every job that reads it is done |
+| `full/<name>.full` | intermediate: the depth index of every position of both sides to move, the capture positions and the draws (0) too, one table per side in the format of the probe files; removed once every job that reads it is done |
 | `log/gen/<name>.log` | the gen job's log, and its `<name>.stats` (by default; `stats=0`: none; for a store built without them, `<toolchain>-tbgen stats <dir> wp bp wm bm` writes the same file from the probe files): positions per number of plies, and the longest win and loss with a position. A line per pass: pass 0 per side to move (the exits), then a sweep per ply with the depths it decides (`4/5`: the side to move's losses in 4 plies, the other side's wins in 5), `N/A` for the last ones, which only close the solve; the `done` line with the number of passes and the deepest value; a line per sub-table written (full, `.dtm`, `.wdl`, each White then Black to move; its bytes, bits per position and positions per byte, the capture positions counted) and one for the files |
 | `log/ver/<name>.log`, `<name>.ok` | the ver job's log, and its marker once the probe files passed |
 
@@ -75,7 +74,7 @@ materials its moves lead into and their vers' `.ok` markers; a ver needs its mat
 and the same inputs. Nothing else is written.
 
 **The probe files.** Both are in the file format of [`syzygy_layouts`](../syzygy_layouts/): a RePair grammar over 4 KiB pages,
-12-bit symbols, Huffman codes on the pages of the `.dtm` and fixed 12-bit codes on those of the `.wdl`, one sub-table
+12-bit symbols, Huffman codes on the pages of the `.dtm` and fixed 12-bit codes, which are read faster, on those of the `.wdl` and the full file, one sub-table
 per side to move (one for a material that is its own colour mirror).
 
 | file | value per position |
