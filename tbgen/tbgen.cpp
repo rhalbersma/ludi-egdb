@@ -285,6 +285,14 @@ std::uint64_t mirror_index(MatIndex const& mi, std::uint64_t i)
         return mi.index(mirror(p));
 }
 
+// no capture on the board, whoever is to move
+bool quiet_for_both(Pos p)
+{
+        bool const captures = ludi_moves::has_capture(p);
+        p.stm = 1 - p.stm;
+        return !captures && !ludi_moves::has_capture(p);
+}
+
 // The stored depth index d of a value, exact plies either way (the build works in plies: 2n win, 2n + 1 loss):
 //   dtm        1 + n for a win or a loss in n plies, 0 a draw. A dtm win always takes an odd number of plies and a loss an
 //              even number (giveaway: the other way round, WIN_PARITY), so d carries its class: a dtm build reads no wdl
@@ -1809,7 +1817,7 @@ bool check_all(std::string const& dir, int n)
                                         std::uint16_t const sv = value_from_successors(p);
                                         if (sv != got && bad_s++ < 3) std::cerr << "S " << fen_of(p) << " stored " << got << " from successors " << sv << std::endl;
                                         if (probe_file_wdl(p) != wdl_of(got) && bad_w++ < 3) std::cerr << "W " << fen_of(p) << std::endl;
-                                        if (got == 0 && !ludi_moves::has_capture(p) && !ludi_moves::has_capture(g.pos(i, 1 - s))) ++quiet_draws[std::size_t(s)];
+                                        if (got == 0 && quiet_for_both(p)) ++quiet_draws[std::size_t(s)];
                                         if (is_win(got)) longest = std::max(longest, plies(got));
                                         ++checked;
                                 }
@@ -1851,9 +1859,10 @@ bool compare_thompson86(std::string const& dir, std::string const& dir86, int n)
                                 bool const dtm = g_metric == Metric::dtm;              // thompson86's bytes (dtm in moves)
                                 int const ew = !is_win(vw) ? 0 : dtm ? (plies(vw) + 1) / 2 : plies(vw);
                                 int const el = !is_loss(vb) ? 0 : dtm ? plies(vb) / 2 + 1 : plies(vb) + 1;
-                                std::uint64_t const k = mi.men_index(pw.m[0], pw.m[1]) * mi.kings() + mi.king_index(pw);      // thompson86 has one order
-                                if (w[k] != ew && bad++ < 3) std::cerr << "w " << fen_of(pw) << " thompson86 " << int(w[k]) << " tbgen " << vw << std::endl;
-                                if (l[k] != el && bad++ < 3) std::cerr << "l " << fen_of(pb) << " thompson86 " << int(l[k]) << " tbgen " << vb << std::endl;
+                                auto const slot = [&](Pos const& p) { return mi.men_index(p.m[0], p.m[1]) * mi.kings() + mi.king_index(p); };        // thompson86 has one order
+                                std::uint64_t const kw = slot(pw), kb = slot(pb);
+                                if (w[kw] != ew && bad++ < 3) std::cerr << "w " << fen_of(pw) << " thompson86 " << int(w[kw]) << " tbgen " << vw << std::endl;
+                                if (l[kb] != el && bad++ < 3) std::cerr << "l " << fen_of(pb) << " thompson86 " << int(l[kb]) << " tbgen " << vb << std::endl;
                                 checked += 2;
                         }
         }
@@ -2962,7 +2971,7 @@ bool serve(std::string const& dir, std::optional<std::pair<int, int>> kings)
                                 Pos const p = g.pos(i, side);
                                 std::uint16_t const v = probe(p);
                                 if (!is_win(v) || plies(v) < longest) continue;
-                                bool const q = !ludi_moves::has_capture(p) && !ludi_moves::has_capture(g.pos(i, 1 - side));
+                                bool const q = quiet_for_both(p);
                                 if (plies(v) == longest && q < quiet) continue;
                                 Pos const asked_for = side == 0 ? p : mirror(p);
                                 auto const now = squares(asked_for);
