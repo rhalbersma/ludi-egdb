@@ -2068,7 +2068,6 @@ bool const g_repair_ref = std::getenv("EGDB_REPAIR") && std::string(std::getenv(
 sl::Packed pg_build(rpvf::RangeSource const& source, std::uint64_t positions, std::vector<std::uint16_t> const& value, bool huff, std::string const& name,
                     rpvf::PairStats& st)
 {
-        if (value.size() > 255) { std::cerr << name << ": more than 255 values" << std::endl; std::exit(1); }       // the pairing keeps a terminal in 8 bits
         sl::Source S;
         S.name = name; S.k = 0; S.tb_size = positions; S.block_bytes = 64;
         if (value.size() <= 1) { S.is_const = true; S.const_value = value.empty() ? 0 : value[0]; return sl::build<sl::LC0>(S, "const"); }
@@ -2077,12 +2076,10 @@ sl::Packed pg_build(rpvf::RangeSource const& source, std::uint64_t positions, st
         rpvf::WideGrammar gr;
         if (g_repair_ref) {
                 rpvf::Source16 const src16 = [&](rpvf::Feed16 const& feed) {
-                        std::vector<std::uint8_t> b(std::size_t(1) << 16);
                         std::vector<std::uint16_t> w(std::size_t(1) << 16);
-                        for (std::uint64_t lo = 0; lo < positions; lo += b.size()) {
-                                std::uint64_t const hi = std::min<std::uint64_t>(positions, lo + b.size());
-                                source(lo, hi, b.data());
-                                for (std::uint64_t i = 0; i < hi - lo; ++i) w[i] = b[i];
+                        for (std::uint64_t lo = 0; lo < positions; lo += w.size()) {
+                                std::uint64_t const hi = std::min<std::uint64_t>(positions, lo + w.size());
+                                source(lo, hi, w.data());
                                 feed(w.data(), hi - lo);
                         }
                 };
@@ -2113,7 +2110,7 @@ sl::Packed pg_build(rpvf::RangeSource const& source, std::uint64_t positions, st
         for (unsigned k = 0; k < w.nsym; ++k) renum[order[k]] = std::uint16_t(k);
         for (unsigned s = 0; s < w.nsym; ++s) {
                 unsigned const k = renum[s];
-                if (w.length[s] == 1) { left[k] = right[k] = std::uint16_t(k); val[k] = value[w.uniform[s]]; }
+                if (w.length[s] == 1) { left[k] = right[k] = std::uint16_t(k); val[k] = value[s]; }
                 else { left[k] = renum[w.left[s]]; right[k] = renum[w.right[s]]; }
         }
         std::vector<std::uint8_t> const pat = sl::sympat_of12(left, right, val);
@@ -2267,7 +2264,7 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
         // halves, of the .wdl the outcomes), and per depth index its terminal
         struct Terminals {
                 std::vector<std::uint16_t> value;
-                std::array<std::uint8_t, DEPTHS> of{};
+                std::array<std::uint16_t, DEPTHS> of{};
         };
         auto const terminals = [&](std::size_t from, auto const& value_of) {
                 std::array<Terminals, 2> sides;
@@ -2277,9 +2274,8 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
                         Terminals t;
                         std::ranges::copy(positions | std::views::keys, std::back_inserter(t.value));
                         std::ranges::stable_sort(t.value, std::ranges::greater{}, [&](std::uint16_t v) { return positions.at(v); });
-                        if (t.value.size() > 255) return t;     // pg_build refuses them
                         for (std::size_t d = from; d < DEPTHS; ++d)
-                                if (h.depths[d] != 0) t.of[d] = std::uint8_t(std::ranges::find(t.value, value_of(int(d))) - t.value.begin());
+                                if (h.depths[d] != 0) t.of[d] = std::uint16_t(std::ranges::find(t.value, value_of(int(d))) - t.value.begin());
                         if (t.value.empty()) t.value.push_back(0);      // no win and no loss: a constant
                         return t;
                 });
@@ -2290,22 +2286,22 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
         // a source of the terminals of side s, without the draws (k = 0) or with them (k = 1); a don't-care gets the more
         // common one, so the lesser terminal, of those of the stored slots next to it on either side
         auto const source = [&](int s, std::size_t k, std::array<Terminals, 2> const& sides) {
-                return [&, s, k, &t = sides[std::size_t(s)]](std::uint64_t lo, std::uint64_t hi, std::uint8_t* out_) {
+                return [&, s, k, &t = sides[std::size_t(s)]](std::uint64_t lo, std::uint64_t hi, auto* out_) {
                         std::uint64_t const* const bits = dc[std::size_t(s)].data();
                         std::array<std::uint16_t, block_size> d;
-                        std::array<std::uint8_t, block_size> left, right;
+                        std::array<std::uint16_t, block_size> left, right;
                         for (std::uint64_t b = lo / block_size; b * block_size < hi; ++b) {
                                 std::uint64_t const at = b * block_size;
                                 std::size_t const n = std::size_t(std::min<std::uint64_t>(block_size, size - at));
                                 depths(s, at, std::span(d).first(n));
                                 auto const left_out = [&](std::size_t i) { return (!captures && bits[(at + i) >> 6] >> ((at + i) & 63) & 1) || (k == 0 && d[i] == 0); };
-                                std::uint8_t near = t.of[before[std::size_t(s)][k][b]];
+                                std::uint16_t near = t.of[before[std::size_t(s)][k][b]];
                                 for (std::size_t i = 0; i < n; ++i) left[i] = near = left_out(i) ? near : t.of[d[i]];
                                 near = t.of[after[std::size_t(s)][k][b]];
                                 for (std::size_t i = n; i-- > 0;) right[i] = near = left_out(i) ? near : t.of[d[i]];
                                 std::size_t const first = std::size_t(std::max(lo, at) - at), last = std::size_t(std::min(hi, at + n) - at);
                                 std::transform(left.begin() + std::ptrdiff_t(first), left.begin() + std::ptrdiff_t(last), right.begin() + std::ptrdiff_t(first), out_ + (at + first - lo),
-                                               [](std::uint8_t x, std::uint8_t y) { return std::min(x, y); });
+                                               [](std::uint16_t x, std::uint16_t y) { return std::remove_reference_t<decltype(*out_)>(std::min(x, y)); });
                         }
                 };
         };
@@ -2321,7 +2317,9 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
                 else if (k == 1) sub_table(c, k, s, source(s, 0, dtm), h.left + h.depths[0], dtm[std::size_t(s)].value, out);
                 else sub_table(c, k, s, source(s, 1, wdl), h.left, wdl[std::size_t(s)].value, out);
         };
-        if (out.together) std::for_each(policy, tables.begin(), tables.end(), build);
+        // more than 256 values: a word per position while it is paired, not a byte, so no longer room for three at a time
+        bool const words = std::ranges::any_of(dtm, [](Terminals const& t) { return t.value.size() > 256; });
+        if (out.together && !words) std::for_each(policy, tables.begin(), tables.end(), build);
         else std::ranges::for_each(tables, build);
 }
 

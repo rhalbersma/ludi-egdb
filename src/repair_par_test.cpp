@@ -1,4 +1,4 @@
-// Test of src/repair_vf.hpp: pair_wide (parallel, a byte per position) against compress_wide (one thread, 16 bits):
+// Test of src/repair_vf.hpp: pair_wide (parallel, a byte per position, two beyond 256 terminals) against compress_wide (one thread, 16 bits):
 // the files and final sequences must be identical, for any number of threads.
 //   g++ -O2 -std=gnu++23 -march=native -Isrc src/repair_par_test.cpp -o repair_par_test -ltbb
 //   ./repair_par_test 50000000 40 1 2 4 10             n positions, T terminals, then the thread counts to try
@@ -16,20 +16,20 @@ int main(int argc, char** argv)
         unsigned const T = argc > 2 ? unsigned(std::stoul(argv[2])) : 40;
         int const noise = std::getenv("NOISE") ? std::atoi(std::getenv("NOISE")) : 50;    // one symbol in noise is random
         // runs of geometric length over T values, with noise; long runs now and then (as the drawn stretches of a table)
-        std::vector<std::uint8_t> data(n);
+        std::vector<std::uint16_t> data(n);
         {
                 std::mt19937_64 rng(7);
                 std::geometric_distribution<int> run(std::getenv("RUNP") ? std::atof(std::getenv("RUNP")) : 0.01);
                 std::uint64_t done = 0;
-                std::uint8_t v = 0;
+                std::uint16_t v = 0;
                 while (done < n) {
                         int const r = rng() % 100 == 0 ? 1 + int(rng() % 3000000) : 1 + run(rng);
-                        v = std::uint8_t(rng() % 7 == 0 ? rng() % T : (v + 1) % T);
-                        for (int k = 0; k < r && done < n; ++k, ++done) data[done] = rng() % unsigned(noise) == 0 ? std::uint8_t(rng() % T) : v;
+                        v = std::uint16_t(rng() % 7 == 0 ? rng() % T : (v + 1) % T);
+                        for (int k = 0; k < r && done < n; ++k, ++done) data[done] = rng() % unsigned(noise) == 0 ? std::uint16_t(rng() % T) : v;
                 }
         }
         std::array<std::uint16_t, 256> value{};
-        for (unsigned t = 0; t < T; ++t) value[t] = std::uint16_t(t);
+        for (unsigned t = 0; t < T; ++t) value[t % 256] = std::uint16_t(t);      // not looked at
         auto t0 = std::chrono::steady_clock::now();
         std::vector<std::uint16_t> ref_fin;
         std::vector<std::uint8_t> ref;
@@ -43,7 +43,7 @@ int main(int argc, char** argv)
                 int const th = std::atoi(argv[a]);
                 rpvf::PairStats st;
                 t0 = std::chrono::steady_clock::now();
-                rpvf::WideGrammar g = rpvf::pair_wide([&](std::uint64_t lo, std::uint64_t hi, std::uint8_t* out) { std::memcpy(out, data.data() + lo, hi - lo); },
+                rpvf::WideGrammar g = rpvf::pair_wide([&](std::uint64_t lo, std::uint64_t hi, auto* out) { std::copy(data.data() + lo, data.data() + hi, out); },
                                                       n, T, 4096, 4, 4095, th, &st);
                 double const sec = since(t0);
                 std::vector<std::uint8_t> const out = rpvf::write_wide(g.seq, n, T, value, g.left, g.right, g.length, g.uniform);
