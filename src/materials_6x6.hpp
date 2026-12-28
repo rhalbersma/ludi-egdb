@@ -297,7 +297,7 @@ struct MatIndex {
         template<class F>
         void for_each_position(std::uint64_t lo, std::uint64_t hi, int stm, F const& f) const
         {
-                if (dual_side(stm)) for (std::uint64_t i = lo; i < hi; ++i) { Pos p; pos(i, stm, p); f(i, std::as_const(p)); }
+                if (dual_side(stm)) for_each_dual_position(lo, hi, stm, f);
                 else for_each_position(lo, hi, stm, std::identity(), f);
         }
 
@@ -322,6 +322,39 @@ struct MatIndex {
         {
                 if (dual_side(stm)) place_dual(i / kings(), i % kings(), stm, p);
                 else place(i / kings(), i % kings(), stm, p);
+        }
+
+        // The order of the final files: the men, then the kings, the side to move last of each. So White to move has the dual
+        // order and Black to move the other one, whatever the order of the slots. The kings of the side to move, which change
+        // fastest, are what its outcome hangs on least: longer runs of one value
+        static bool file_dual(int stm) { return stm == 0; }
+        static bool slots_as_in_file(int stm) { return dual_side(stm) == file_dual(stm); }
+        std::uint64_t file_index(Pos const& p) const
+        {
+                if (file_dual(p.stm)) return men_index_dual(p.m[0], p.m[1]) * kings() + king_index_dual(FULL - p.m[0] - p.m[1], p.k[0], p.k[1]);
+                return men_index(p.m[0], p.m[1]) * kings() + king_index(p);
+        }
+        // f(i, p) for the positions p of the file indices i in [lo, hi), in order, with side stm to move
+        template<class F>
+        void for_each_file_position(std::uint64_t lo, std::uint64_t hi, int stm, F const& f) const
+        {
+                if (file_dual(stm)) for_each_dual_position(lo, hi, stm, f);
+                else for_each_position(lo, hi, stm, std::identity(), f);
+        }
+        // the same in the dual order
+        template<class F>
+        void for_each_dual_position(std::uint64_t lo, std::uint64_t hi, int stm, F const& f) const
+        {
+                Pos p;
+                for (std::uint64_t i = lo; i < hi;) {           // Black's kings are placed once per nkd2 placements of White's
+                        std::uint64_t const first = i - i % kings() % nkd2, last = std::min(hi, first + nkd2);
+                        place_dual(first / kings(), first % kings(), stm, p);
+                        bitboard const left = FULL - p.m[0] - p.m[1] - p.k[1];
+                        for (; i < last; ++i) {
+                                p.k[0] = unrank_in(i - first, c.wk, left);
+                                f(i, std::as_const(p));
+                        }
+                }
         }
 };
 

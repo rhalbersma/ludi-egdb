@@ -1899,8 +1899,54 @@ std::string rules_name()
         if (OBJECTIVE == Objective::standard) return std::string(base_rules());
         return std::string(base_rules() == "international" ? "intl" : base_rules()) + "-" + objective_name();
 }
-// (dt2: the .dtm holds half codes; the files tagged dtm held depth indices)
-std::string probe_tag(std::string const& kind) { return rules_name() + " " + board_name() + " " + (kind == "dtm" ? "dt2" : kind); }
+// (dt3 and wd2: in the order of the files, the side to move last, and the .dtm in half codes; the files tagged dtm and wdl
+// were in the order of the slots)
+std::string probe_tag(std::string const& kind) { return rules_name() + " " + board_name() + " " + (kind == "dtm" ? "dt3" : kind == "wdl" ? "wd2" : kind); }
+
+// The slots of the positions of one side to move in the order of the final files (MatIndex::file_index). The two orders
+// place the men alike and the kings alike in every configuration, so one table of the king placements serves them all; a
+// single configuration needs none
+class FileSlots {
+        MatIndex const& mi_;
+        int s_;
+        std::vector<std::uint32_t> kings_;                      // per king placement in the file its king index
+public:
+        template<class ExecutionPolicy>
+        FileSlots(MatIndex const& mi, int s, ExecutionPolicy const& policy)
+        :
+                mi_(mi), s_(s)
+        {
+                if (same() || mi.men <= 1 || mi.kings() > std::numeric_limits<std::uint32_t>::max()) return;
+                kings_.resize(mi.kings());
+                for_blocks(policy, mi.kings(), [&](std::uint64_t a, std::uint64_t b) {
+                        mi.for_each_file_position(a, b, s, [&](std::uint64_t i, Pos const& p) { kings_[i] = std::uint32_t(mi.index(p) % mi.kings()); });
+                });
+        }
+        bool same() const { return MatIndex::slots_as_in_file(s_); }
+        // f(i, slot) for the file indices i in [lo, hi), in order
+        template<class F>
+        void for_each(std::uint64_t lo, std::uint64_t hi, F const& f) const
+        {
+                if (kings_.empty()) { mi_.for_each_file_position(lo, hi, s_, [&](std::uint64_t i, Pos const& p) { f(i, mi_.index(p)); }); return; }
+                for (std::uint64_t i = lo, K = mi_.kings(); i < hi;) {
+                        std::uint64_t const first = i - i % K, last = std::min(hi, first + K);
+                        std::uint64_t slots = 0;                // of the configuration
+                        mi_.for_each_file_position(first, first + 1, s_, [&](std::uint64_t, Pos const& p) { slots = mi_.index(p) / K * K; });
+                        for (; i < last; ++i) f(i, slots + kings_[i - first]);
+                }
+        }
+};
+
+// values in the order of the final files into that of the slots
+template<class T, class ExecutionPolicy>
+void to_slots(MatIndex const& mi, int s, std::vector<T>& values, ExecutionPolicy const& policy)
+{
+        FileSlots const order(mi, s, policy);
+        if (order.same() || values.empty()) return;
+        std::vector<T> slots(values.size());
+        for_blocks(policy, mi.size, [&](std::uint64_t a, std::uint64_t b) { order.for_each(a, b, [&](std::uint64_t i, std::uint64_t slot) { slots[slot] = values[i]; }); });
+        values.swap(slots);
+}
 
 // XXH64, seed 0, of n bytes, fed a page at a time
 std::uint64_t xxh64_pages(std::uint8_t const* p, std::size_t n)
@@ -2066,9 +2112,15 @@ void for_each_chunk(Depths const& depths, int side, std::uint64_t lo, std::uint6
 // The sub-tables of the final files (captures = false) or of the full file (true: the capture positions are stored too).
 // The .dtm leaves out the draws, for the .wdl has them; the full file is one table of depths with the draws in it
 template<class Depths, class ExecutionPolicy>
-void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& policy, bool captures, SubTables& out)
+void sub_tables_from(Material c, Depths const& slot_depths, ExecutionPolicy const& policy, bool captures, SubTables& out)
 {
         MatIndex const& mi = mat_index(c);
+        // the full file is in the order of the slots, the final files are in their own
+        std::array<FileSlots, 2> const order{ FileSlots(mi, 0, policy), FileSlots(mi, 1, policy) };
+        auto const depths = [&](int s, std::uint64_t lo, std::span<std::uint16_t> d) {
+                if (captures || order[std::size_t(s)].same()) slot_depths(s, lo, d);
+                else order[std::size_t(s)].for_each(lo, lo + d.size(), [&](std::uint64_t i, std::uint64_t slot) { slot_depths(s, slot, d.subspan(i - lo, 1)); });
+        };
         std::uint64_t const size = mi.size;
         int const ns = sides(c);
         // the capture positions, a bit per slot; the depth indices and outcomes that occur
@@ -2114,7 +2166,7 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
                                 }
                         };
                         if (captures) for (std::uint64_t i = a; i < b; ++i) stored_slot(i);
-                        else mi.for_each_position(a, b, s, [&](std::uint64_t i, Pos const& p) {
+                        else mi.for_each_file_position(a, b, s, [&](std::uint64_t i, Pos const& p) {
                                 if (ludi_moves::has_capture(p)) { dc[std::size_t(s)][i >> 6] |= std::uint64_t(1) << (i & 63); ++block_held.left; }
                                 else stored_slot(i);
                         });
@@ -2416,7 +2468,7 @@ std::uint16_t value_of_outcome(Pos const& p0, std::uint8_t w)
         auto const it = g_files.find({ m, 0 });
         if (it == g_files.end()) { std::cerr << "not opened before the passes: " << probe_name(m) << " dtm" << std::endl; std::abort(); }
         sl::Table const* const T = it->second.side[std::size_t(p.stm)];
-        return T ? from_depth(Metric::dtm, depth_of_half(int(T->fn(*T, mat_index(m).index(p))), w), 0) : value_from_moves(p0, w);
+        return T ? from_depth(Metric::dtm, depth_of_half(int(T->fn(*T, mat_index(m).file_index(p))), w), 0) : value_from_moves(p0, w);
 }
 
 // the value of a position of a finished material from its .dtm and .wdl files: the best of its captures if the side to
@@ -2477,6 +2529,15 @@ bool beyond_byte(sl::Table const& T)
         return std::ranges::any_of(T.g.val12, [&](std::uint16_t v) { return v != 0xffff && beyond(v); });
 }
 
+// the outcome of every slot of side s of a finished material from its .wdl (a capture position: any)
+template<class ExecutionPolicy>
+bool decode_outcomes(Material m, int s, std::vector<std::uint8_t>& out, ExecutionPolicy const& policy, std::string* why)
+{
+        if (!decode_bytes(probe_table(m, 1, s), mat_index(m).size, out, policy, why)) return false;
+        to_slots(mat_index(m), s, out, policy);
+        return true;
+}
+
 // every half code of a sub-table: a byte each, or two if one's depth is beyond a byte
 template<class ExecutionPolicy>
 bool decode_depth_table(sl::Table const& T, std::uint64_t size, FlatTable& F, ExecutionPolicy const& policy, std::string* why)
@@ -2504,8 +2565,11 @@ bool decode_depths(Material m, int s, FlatTable& F, ExecutionPolicy const& polic
                 for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {        // the depth of a half code and an outcome
                         for (std::uint64_t i = a; i < b; ++i) F.put(i, w[i] == WDL_DRAW ? 0 : depth_of_half(F.at(i), w[i]));
                 });
+                to_slots(mat_index(m), s, F.v8, policy);
+                to_slots(mat_index(m), s, F.v16, policy);
                 return true;
         }
+        to_slots(mat_index(m), s, w, policy);
         F.v16.assign(size, 0);                                  // the side dropped: each position from its moves
         for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {
                 for (std::uint64_t i = a; i < b; ++i) {
@@ -2581,7 +2645,7 @@ std::uint8_t probe_file_wdl(Pos const& p0)
         Pos const p = build_pos(p0);
         Material const m = material_of(p);
         sl::Table const& T = probe_table(m, 1, p.stm);
-        return std::uint8_t(T.fn(T, mat_index(m).index(p)));
+        return std::uint8_t(T.fn(T, mat_index(m).file_index(p)));
 }
 
 // what a check of a block's positions finds, added up over the blocks (reduce_blocks)
@@ -2614,7 +2678,7 @@ bool tbver_material(std::string const& dir, Material c, ExecutionPolicy const& p
         std::array<FlatTable, 2> depths;
         std::array<std::vector<std::uint8_t>, 2> outcomes;
         for (int s = 0; s < ns; ++s)
-                if (!decode_depths(c, s, depths[std::size_t(s)], policy, &why) || !decode_bytes(probe_table(c, 1, s), size, outcomes[std::size_t(s)], policy, &why)) {
+                if (!decode_depths(c, s, depths[std::size_t(s)], policy, &why) || !decode_outcomes(c, s, outcomes[std::size_t(s)], policy, &why)) {
                         std::cerr << probe_name(c) << ": " << why << std::endl; return false;
                 }
         g_current = c;
@@ -2826,7 +2890,7 @@ bool tbver_full_material(std::string const& dir, Material c, ExecutionPolicy con
                 FlatTable d;
                 std::vector<std::uint8_t> w;
                 bool const has = g_files.find({ c, 0 })->second.side[std::size_t(s)] != nullptr;
-                if ((has && !decode_depths(c, s, d, policy, &why)) || !decode_bytes(probe_table(c, 1, s), size, w, policy, &why)) {
+                if ((has && !decode_depths(c, s, d, policy, &why)) || !decode_outcomes(c, s, w, policy, &why)) {
                         std::cerr << probe_name(c) << ": " << why << std::endl; return false;
                 }
                 files = files + reduce_blocks<Tally>(policy, size, [&](std::uint64_t a, std::uint64_t b) {
