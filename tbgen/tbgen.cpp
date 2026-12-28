@@ -2258,6 +2258,7 @@ struct FlatTable {
         std::vector<std::uint16_t> v16;
         std::vector<std::uint64_t> known;                       // a bit per slot: a capture position's value is in place
         int at(std::uint64_t i) const { return v16.empty() ? v8[i] : v16[i]; }
+        void put(std::uint64_t i, int d) { if (v16.empty()) v8[i] = std::uint8_t(d); else v16[i] = std::uint16_t(d); }
         std::uint64_t bytes() const { return v8.size() + 2 * v16.size() + 8 * known.size(); }
         bool memo_get(std::uint64_t i, int& d) const
         {
@@ -2457,79 +2458,80 @@ void Inputs::open(Material c)
         }
 }
 
-// every value of a sub-table, front to back, by its pages (their CRCs checked); values beyond a byte one at a time
-bool decode_sub_table(sl::Table const& T, std::uint64_t size, std::vector<std::uint16_t>& out, std::string* why)
+// every value of a sub-table without values beyond a byte: its pages side by side, each to its own place
+template<class ExecutionPolicy>
+bool decode_bytes(sl::Table const& T, std::uint64_t size, std::vector<std::uint8_t>& out, ExecutionPolicy const& policy, std::string* why)
 {
-        out.assign(size, 0);
-        if (T.is_const) { std::fill(out.begin(), out.end(), std::uint16_t(T.const_value)); return true; }
+        if (T.is_const) { out.assign(size, std::uint8_t(T.const_value)); return true; }
         if (T.positions != size) { *why = "a sub-table of the wrong size"; return false; }
-        bool wide = false;
-        for (std::size_t s = 0; s < T.g.val12.size(); ++s) wide |= T.g.val12[s] != 0xffff && T.g.val12[s] > 254;
-        if (wide) {                                             // values beyond a byte: one at a time
-                for (std::uint64_t i = 0; i < size; ++i) out[i] = std::uint16_t(T.fn(T, i));
-                return true;
-        }
-        std::vector<std::uint8_t> v;
-        if (!sl::decode_all(T, v, why)) return false;
-        if (v.size() != size) { *why = "a sub-table of the wrong size"; return false; }
-        std::copy(v.begin(), v.end(), out.begin());
-        return true;
+        sl::Decoder const decode(T);
+        std::vector<std::uint32_t> pages(T.num_pages);
+        std::iota(pages.begin(), pages.end(), 0u);
+        out.resize(size);
+        bool const ok = !pages.empty() && decode.begin(0) == 0 && decode.begin(T.num_pages) == size &&
+                        std::ranges::all_of(pages, [&](std::uint32_t b) { return decode.begin(b) <= decode.begin(b + 1); }) &&
+                        std::all_of(policy, pages.begin(), pages.end(), [&](std::uint32_t b) { std::string w; return decode.page(b, out.data() + decode.begin(b), &w); });
+        if (!ok && sl::decode_all(T, out, why)) *why = "its pages do not hold its positions";      // again in turn, for what is wrong
+        return ok;
+}
+
+// whether a sub-table has a value beyond a byte (254: the memo of a flat table needs the last)
+bool beyond_byte(sl::Table const& T)
+{
+        if (T.is_const) return T.const_value > 254;
+        return std::ranges::any_of(T.g.val12, [](std::uint16_t v) { return v != 0xffff && v > 254; });
 }
 
 // the depth index of every slot from a sub-table of depths and the outcomes w, 0 at the draws: a byte each, or two if a
 // depth is beyond a byte
-bool decode_depth_table(sl::Table const& T, std::vector<std::uint16_t> const& w, FlatTable& F, std::string* why)
+template<class ExecutionPolicy>
+bool decode_depth_table(sl::Table const& T, std::vector<std::uint8_t> const& w, FlatTable& F, ExecutionPolicy const& policy, std::string* why)
 {
         std::uint64_t const size = w.size();
-        bool wide = T.is_const && T.const_value > 254;
-        if (!T.is_const)
-                for (std::size_t k = 0; k < T.g.val12.size(); ++k) wide |= T.g.val12[k] != 0xffff && T.g.val12[k] > 254;
-        if (wide) { if (!decode_sub_table(T, size, F.v16, why)) return false; }
-        else if (T.is_const) F.v8.assign(size, std::uint8_t(T.const_value));
-        else if (!sl::decode_all(T, F.v8, why)) return false;
-        else if (F.v8.size() != size) { *why = "a sub-table of the wrong size"; return false; }
-        for (std::uint64_t i = 0; i < size; ++i)
-                if (w[i] == WDL_DRAW) { if (wide) F.v16[i] = 0; else F.v8[i] = 0; }
+        bool const wide = beyond_byte(T);
+        if (wide) {
+                if (!T.is_const && T.positions != size) { *why = "a sub-table of the wrong size"; return false; }
+                F.v16.assign(size, std::uint16_t(T.is_const ? T.const_value : 0));
+        }
+        else if (!decode_bytes(T, size, F.v8, policy, why)) return false;
+        for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {
+                for (std::uint64_t i = a; i < b; ++i) {
+                        if (w[i] == WDL_DRAW) { if (wide) F.v16[i] = 0; else F.v8[i] = 0; }
+                        else if (wide && !T.is_const) F.v16[i] = std::uint16_t(T.fn(T, i));      // one at a time
+                }
+        });
         return true;
 }
 
 // c's own full file, the depth indices of side s
-bool read_full_file(Material c, int s, std::vector<std::uint16_t>& out, std::string* why)
+template<class ExecutionPolicy>
+bool read_full_file(Material c, int s, FlatTable& out, ExecutionPolicy const& policy, std::string* why)
 {
         FullFile const& f = g_full_files.at(c);
-        std::vector<std::uint16_t> w;
-        FlatTable F;
-        if (!decode_sub_table(*f.wdl[std::size_t(s)], mat_index(c).size, w, why) || !decode_depth_table(*f.dtm[std::size_t(s)], w, F, why)) return false;
-        if (F.v16.empty()) out.assign(F.v8.begin(), F.v8.end()); else out = std::move(F.v16);
-        return true;
+        std::vector<std::uint8_t> w;
+        return decode_bytes(*f.wdl[std::size_t(s)], mat_index(c).size, w, policy, why) && decode_depth_table(*f.dtm[std::size_t(s)], w, out, policy, why);
 }
 
 // the depth index of every slot of side s of a finished material from its .dtm and .wdl files, 0 at the draws (a capture
 // position: any value)
-bool decode_depths(Material m, int s, FlatTable& F, std::string* why)
+template<class ExecutionPolicy>
+bool decode_depths(Material m, int s, FlatTable& F, ExecutionPolicy const& policy, std::string* why)
 {
         std::uint64_t const size = mat_index(m).size;
         ProbeFile const& f = g_files.find({ m, 0 })->second;
-        std::vector<std::uint16_t> w;
-        if (!decode_sub_table(*f.wdl[std::size_t(s)], size, w, why)) return false;
-        if (sl::Table const* const T = f.side[std::size_t(s)]) return decode_depth_table(*T, w, F, why);
+        std::vector<std::uint8_t> w;
+        if (!decode_bytes(*f.wdl[std::size_t(s)], size, w, policy, why)) return false;
+        if (sl::Table const* const T = f.side[std::size_t(s)]) return decode_depth_table(*T, w, F, policy, why);
         F.v16.assign(size, 0);                                  // the side dropped: each position from its moves
-        for (std::uint64_t i = 0; i < size; ++i) {
-                if (w[i] == WDL_DRAW) continue;
-                Pos p;
-                mat_index(m).pos(i, s, p);
-                if (!ludi_moves::has_capture(p)) F.v16[i] = std::uint16_t(to_depth(Metric::dtm, value_from_moves(p, std::uint8_t(w[i]))));
-        }
+        for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {
+                for (std::uint64_t i = a; i < b; ++i) {
+                        if (w[i] == WDL_DRAW) continue;
+                        Pos p;
+                        mat_index(m).pos(i, s, p);
+                        if (!ludi_moves::has_capture(p)) F.v16[i] = std::uint16_t(to_depth(Metric::dtm, value_from_moves(p, w[i])));
+                }
+        });
         if (std::ranges::max(F.v16) <= 254) { F.v8.assign(F.v16.begin(), F.v16.end()); F.v16 = {}; }
-        return true;
-}
-
-// the same, two bytes each
-bool decode_depths(Material m, int s, std::vector<std::uint16_t>& out, std::string* why)
-{
-        FlatTable F;
-        if (!decode_depths(m, s, F, why)) return false;
-        if (F.v16.empty()) out.assign(F.v8.begin(), F.v8.end()); else out = std::move(F.v16);
         return true;
 }
 
@@ -2563,7 +2565,7 @@ void flatten_inputs(Material c, ExecutionPolicy const& policy)
                 auto const [m, s] = ms_;
                 ProbeFile& f = g_files.find({ m, 0 })->second;
                 std::string why;
-                if (!decode_depths(m, s, f.flat[std::size_t(s)], &why)) { std::cerr << probe_name(m) << ": " << why << std::endl; failed = true; }
+                if (!decode_depths(m, s, f.flat[std::size_t(s)], policy, &why)) { std::cerr << probe_name(m) << ": " << why << std::endl; failed = true; }
         });
         if (failed) std::exit(1);
         double const t_decode = seconds_since(t0);
@@ -2625,9 +2627,10 @@ bool tbver_material(std::string const& dir, Material c, ExecutionPolicy const& p
         if (!open_depth_files(dir, c, &why)) { std::cerr << why << std::endl; return false; }
         // the depths and outcomes of both sides, before c's values are looked up in the sink: a side dropped from the .dtm
         // is found from its moves, through the files
-        std::array<std::vector<std::uint16_t>, 2> depths, outcomes;
+        std::array<FlatTable, 2> depths;
+        std::array<std::vector<std::uint8_t>, 2> outcomes;
         for (int s = 0; s < ns; ++s)
-                if (!decode_depths(c, s, depths[std::size_t(s)], &why) || !decode_sub_table(probe_table(c, 1, s), size, outcomes[std::size_t(s)], &why)) {
+                if (!decode_depths(c, s, depths[std::size_t(s)], policy, &why) || !decode_bytes(probe_table(c, 1, s), size, outcomes[std::size_t(s)], policy, &why)) {
                         std::cerr << probe_name(c) << ": " << why << std::endl; return false;
                 }
         g_current = c;
@@ -2637,14 +2640,15 @@ bool tbver_material(std::string const& dir, Material c, ExecutionPolicy const& p
         Tally stored_slots, against_moves;                      // stored positions against the .wdl; every position against its moves
         std::array<std::vector<std::uint64_t>, 2> cap;                 // the capture positions, a bit per slot
         for (int s = 0; s < ns; ++s) {
-                std::vector<std::uint16_t> &d = depths[std::size_t(s)], &w = outcomes[std::size_t(s)];
+                FlatTable& d = depths[std::size_t(s)];
+                std::vector<std::uint8_t> const& w = outcomes[std::size_t(s)];
                 if (char const* f = std::getenv("EGDB_TBVER_FAULT"); f && s == 0)       // a test of the check: one stored depth two plies longer
                         for (std::uint64_t k = 0; k < size; ++k) {
                                 std::uint64_t const i = (std::stoull(f) + k) % size;
                                 Pos p;
                                 mi.pos(i, s, p);
-                                if (ludi_moves::has_capture(p) || d[i] == 0) continue;
-                                d[i] = std::uint16_t(d[i] + 2);
+                                if (ludi_moves::has_capture(p) || d.at(i) == 0) continue;
+                                d.put(i, d.at(i) + 2);
                                 std::cerr << "tbver: EGDB_TBVER_FAULT: the stored depth of slot " << i << " of side " << s << " changed" << std::endl;
                                 break;
                         }
@@ -2655,10 +2659,10 @@ bool tbver_material(std::string const& dir, Material c, ExecutionPolicy const& p
                                 Pos p;
                                 mi.pos(i, s, p);
                                 if (ludi_moves::has_capture(p)) { cap[std::size_t(s)][i >> 6] |= std::uint64_t(1) << (i & 63); ++t.skipped; continue; }
-                                std::uint16_t const v = from_depth(Metric::dtm, d[i], 0);
+                                std::uint16_t const v = from_depth(Metric::dtm, d.at(i), 0);
                                 sink.put_slot(s, i, v);
                                 ++t.compared;
-                                if (w[i] != wdl_of(v) && t.outcomes++ < 3) std::cerr << "W " << fen_of(p) << " .wdl " << w[i] << " .dtm " << show_value(v) << std::endl;
+                                if (w[i] != wdl_of(v) && t.outcomes++ < 3) std::cerr << "W " << fen_of(p) << " .wdl " << int(w[i]) << " .dtm " << show_value(v) << std::endl;
                         }
                         return t;
                 });
@@ -2759,25 +2763,24 @@ bool tbver_full_material(std::string const& dir, Material c, ExecutionPolicy con
         g_sink = &sink;
         g_inputs.open(c);
         Tally against_moves, files;                             // every position against its moves; the final files against the full file
-        // c's values from its full file
-        std::array<std::vector<std::uint16_t>, 2> full;
+        // c's values from its full file, into the sink
         for (int s = 0; s < ns; ++s) {
-                std::vector<std::uint16_t>& f = full[std::size_t(s)];
-                if (!read_full_file(c, s, f, &why)) { std::cerr << probe_name(c) << " full: " << why << std::endl; return false; }
+                FlatTable f;
+                if (!read_full_file(c, s, f, policy, &why)) { std::cerr << probe_name(c) << " full: " << why << std::endl; return false; }
                 if (char const* e = std::getenv("EGDB_TBVER_FAULT"); e && s == 0) {
                         bool const at_capture = std::getenv("EGDB_TBVER_FAULT_CAPTURE") && *std::getenv("EGDB_TBVER_FAULT_CAPTURE") == '1';
                         for (std::uint64_t k = 0; k < size; ++k) {
                                 std::uint64_t const i = (std::stoull(e) + k) % size;
                                 Pos p;
                                 mi.pos(i, s, p);
-                                if (ludi_moves::has_capture(p) != at_capture || f[i] == 0) continue;
-                                f[i] = std::uint16_t(f[i] + 2);
+                                if (ludi_moves::has_capture(p) != at_capture || f.at(i) == 0) continue;
+                                f.put(i, f.at(i) + 2);
                                 std::cerr << "tbver: EGDB_TBVER_FAULT: the full file's depth of slot " << i << " of side " << s << (at_capture ? " (a capture position)" : "") << " changed" << std::endl;
                                 break;
                         }
                 }
                 for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {
-                        for (std::uint64_t i = a; i < b; ++i) sink.put_slot(s, i, from_depth(Metric::dtm, f[i], 0));
+                        for (std::uint64_t i = a; i < b; ++i) sink.put_slot(s, i, from_depth(Metric::dtm, f.at(i), 0));
                 });
         }
         auto const t1 = std::chrono::steady_clock::now();
@@ -2799,21 +2802,23 @@ bool tbver_full_material(std::string const& dir, Material c, ExecutionPolicy con
         // (2) the final files against the full file, the positions without a capture; of the .dtm the side it has (the depths
         // of the other are found from the moves, which (1) checked)
         for (int s = 0; s < ns; ++s) {
-                std::vector<std::uint16_t> d, w;
+                FlatTable d;
+                std::vector<std::uint8_t> w;
                 bool const has = g_files.find({ c, 0 })->second.side[std::size_t(s)] != nullptr;
-                if ((has && !decode_depths(c, s, d, &why)) || !decode_sub_table(probe_table(c, 1, s), size, w, &why)) {
+                if ((has && !decode_depths(c, s, d, policy, &why)) || !decode_bytes(probe_table(c, 1, s), size, w, policy, &why)) {
                         std::cerr << probe_name(c) << ": " << why << std::endl; return false;
                 }
-                std::vector<std::uint16_t> const& f = full[std::size_t(s)];
                 files = files + reduce_blocks<Tally>(policy, size, [&](std::uint64_t a, std::uint64_t b) {
                         Tally t;
+                        std::array<std::uint16_t, block_size> full;
+                        sink.depths(s, a, std::span(full).first(b - a));
                         for (std::uint64_t i = a; i < b; ++i) {
                                 Pos p;
                                 mi.pos(i, s, p);
                                 if (ludi_moves::has_capture(p)) continue;
-                                std::uint16_t const v = from_depth(Metric::dtm, f[i], 0);
-                                if (has && d[i] != f[i] && t.depths++ < 3) std::cerr << "D " << fen_of(p) << " .dtm " << d[i] << " full " << f[i] << std::endl;
-                                if (w[i] != wdl_of(v) && t.outcomes++ < 3) std::cerr << "W " << fen_of(p) << " .wdl " << w[i] << " full " << show_value(v) << std::endl;
+                                std::uint16_t const f = full[i - a], v = from_depth(Metric::dtm, f, 0);
+                                if (has && d.at(i) != f && t.depths++ < 3) std::cerr << "D " << fen_of(p) << " .dtm " << d.at(i) << " full " << f << std::endl;
+                                if (w[i] != wdl_of(v) && t.outcomes++ < 3) std::cerr << "W " << fen_of(p) << " .wdl " << int(w[i]) << " full " << show_value(v) << std::endl;
                                 ++t.compared;
                         }
                         return t;
@@ -3034,7 +3039,7 @@ bool final_values(std::string const& dir, Material c, ExecutionPolicy const& pol
         if (!open_depth_files(dir, c, &why)) { std::cerr << why << std::endl; return false; }
         for (int s = 0; s < sides(c); ++s) {
                 FlatTable& F = val[std::size_t(s)];
-                if (!decode_depths(c, s, F, &why)) { std::cerr << probe_name(c) << ": " << why << std::endl; return false; }
+                if (!decode_depths(c, s, F, policy, &why)) { std::cerr << probe_name(c) << ": " << why << std::endl; return false; }
                 for (bool again = true; again;) {                     // once more in two bytes if a capture position needs them
                         std::atomic<bool> beyond{ false };
                         for_blocks(policy, mi.size, [&](std::uint64_t lo, std::uint64_t hi) {
@@ -3084,15 +3089,15 @@ bool reencode(std::string const& dir, std::string const& out_dir, Material c, Ex
         std::string why;
         if (!open_depth_files(dir, c, &why)) { std::cerr << why << std::endl; return false; }
         int const ns = sides(c);
-        std::array<std::vector<std::uint16_t>, 2> d;
+        std::array<FlatTable, 2> d;
         for (int s = 0; s < ns; ++s)
-                if (!decode_depths(c, s, d[std::size_t(s)], &why)) { std::cerr << probe_name(c) << ": " << why << std::endl; return false; }
+                if (!decode_depths(c, s, d[std::size_t(s)], policy, &why)) { std::cerr << probe_name(c) << ": " << why << std::endl; return false; }
         double const t_decode = seconds_since(t0);
         reset_peak_rss();
         auto const tw = std::chrono::steady_clock::now();
         SubTables st;
         write_log_head();
-        probe_sub_tables(c, [&](int s, std::uint64_t lo, std::span<std::uint16_t> out) { std::copy_n(d[std::size_t(s)].begin() + std::ptrdiff_t(lo), out.size(), out.begin()); }, policy, st);
+        probe_sub_tables(c, [&](int s, std::uint64_t lo, std::span<std::uint16_t> out) { for (std::uint16_t& x : out) x = std::uint16_t(d[std::size_t(s)].at(lo++)); }, policy, st);
         write_files(out_dir, c, st);
         std::cout << "reencode " << probe_name(c) << ": decoded in " << duration(t_decode) << ", written in " << duration(seconds_since(tw)) << " on " << g_threads
                   << " threads" << (g_repair_ref ? " (reference compressor)" : "") << ", peak RSS while writing " << thousands(peak_rss_mb()) << " MB" << std::endl;

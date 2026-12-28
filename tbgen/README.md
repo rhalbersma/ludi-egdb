@@ -189,7 +189,7 @@ window with reductions, a direction (forward or retrograde) chosen per sweep, ov
 * `EGDB_RTB_WINDOW=k` forces a small window, `EGDB_RTB_DIR=retro|forward|auto` the direction.
 * `tbprobe <dir> [FEN...|-]` (`<toolchain>-tbprobe`, a program of its own as tbver; `tbgen probe` does the same): the
   value of positions and of their moves from a store's probe files; `-` reads the FENs from stdin, one per line.
-* `tbgen/Snakefile` drives a whole run: the large materials one at a time on all cores, the small ones side by side (`policy=auto`),
+* `tbgen/Snakefile` drives a whole run: the large materials one at a time on all cores, the small ones side by side (`policy=auto`), by number of pieces (`order=chain`: the longest chain first),
   and `granularity=auto`: a material is cut into finer groups only if it does not fit the budget whole.
 
 ## rtbgen's sweeps (`rtb`) and the WDL loops (`wdl3`, `wdl2`)
