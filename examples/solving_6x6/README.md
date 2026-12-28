@@ -76,7 +76,7 @@ ctest --test-dir build -j 10
 | `cmake --build build` | every database, one after another, each on the whole machine (Snakemake inside; a failed material does not stop the others). Run again, it checks that everything is done |
 | `--target checkers-giveaway-6x6` | one database |
 | `--target checkers-giveaway-6x6.08-04-04-04-04` | one material, and the materials it needs |
-| `--target clean` | removes what the builds wrote (`dtm/`, `wdl/`, `full/`, `log/`), keeping the configuration; `rm -rf build` removes all |
+| `--target clean` | removes what the builds wrote (`dtm/`, `wdl/`, `full/`, `checkpoint/`, `log/`), keeping the configuration; `rm -rf build` removes all |
 | `ctest --test-dir build` | one test per material: the integrity of its probe files (the tag, the XXH64 at the end, the structure); a material not built yet is skipped. `-L checkers-giveaway-6x6` for one database |
 
 tbver, the integration test (every position against its moves), runs inside the build after every material.

@@ -164,7 +164,7 @@ toolchain_commit: ${EGDB_COMMIT}
         add_test(NAME ${name}.${material} COMMAND "${tool}" check "${store}" ${material})
         set_tests_properties(${name}.${material} PROPERTIES SKIP_RETURN_CODE 77 LABELS ${name})
     endforeach()
-    set_property(DIRECTORY APPEND PROPERTY ADDITIONAL_CLEAN_FILES "${store}/dtm" "${store}/wdl" "${store}/log" "${store}/full" "${store}/.snakemake")
+    set_property(DIRECTORY APPEND PROPERTY ADDITIONAL_CLEAN_FILES "${store}/dtm" "${store}/wdl" "${store}/log" "${store}/full" "${store}/checkpoint" "${store}/.snakemake")
 
     # the default target: every database of the project, one after another (each on the whole machine)
     get_property(names GLOBAL PROPERTY EGDB_DATABASES)

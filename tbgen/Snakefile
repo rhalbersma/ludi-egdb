@@ -42,11 +42,15 @@
 # capture are left out (the lookup takes the best of the captures), and the .dtm has no draws and one side to move. The full files are the files between the jobs: a
 # gen needs the full files of the materials its moves lead into and their vers' markers; a ver needs its material's
 # .dtm, .wdl and full file and the same inputs.
-# A finished material (full=1: its probe files there, its ver passed, and its full file gone, removed as temp or never
-# written, as in a store built with full=0) has no jobs: its files are the inputs of the others, as any source file. So
+# A finished material (full=1: its probe files there and its ver passed) has no jobs: its files are the inputs of the others, as any source file. So
 # a finished store, whichever way it was built, has nothing to do. Only a material still to build that leads into it
 # needs its full file again; rule full_<m> (`<engine> full`, with EGDB_FULL=0) writes it then from the final files, as
 # temp, as the gen would have.
+#
+# Stop and resume: Ctrl-C (or SIGTERM to the process group) stops a run within moments; the same command goes on from
+# there, also with other cores or memory. A gen that solves its material whole in memory saves its state in
+# checkpoint/<name>.ckpt, and its next job goes on from it; the other jobs begin again. A long gen saves its state
+# every checkpoint=60 minutes too, against a power cut (0: on a stop only).
 #
 # Memory (synthesis 7.3): the engine's `configure` gives every material's need (plan_dir=<dir>: read from the
 # configure-<granularity>.tsv files a database project's configure step wrote there, else asked of the engine); each gen
@@ -80,6 +84,8 @@ FULL = str(config.get('full', 1)) not in ('0', 'false', 'False')
 if FULL and not VER:
     raise ValueError('full=1 builds only on verified full files: ver=0 needs full=0')
 os.environ['EGDB_FULL'] = '1' if FULL else '0'          # the engines' plan, build and tbver (the jobs inherit it)
+if 'checkpoint' in config:
+    os.environ['EGDB_CHECKPOINT'] = str(config['checkpoint'])
 BASE = config.get('dir', 'data/international/6x6')   # <data>/<rules>/<board>
 # pieces=12: every material of at most 12 pieces; pieces=6v6: at most 6 pieces against at most 6 (a game that starts
 # with 6 men a side never leaves it). The engine's lists (plan, checkall) take the same word
@@ -302,23 +308,30 @@ rule check:
     shell: logged('{ENGINE} check {D}', touch='{output}')
 
 
+# the full files that a stopped run left of materials that nothing needs any more
+onsuccess:
+    if not workflow.storage_settings.notemp:
+        for _x in MATERIALS:
+            if os.path.exists(full_file(name(_x))):
+                os.remove(full_file(name(_x)))
+
+
 # one gen rule and one ver rule per material: Snakemake (8.30) accepts only constant priorities, so each material gets
 # its own rules with its claim and its critical-path priority. A ver has its gen's priority, so that it runs as soon as
 # the probe files are there
 def finished(n):
-    # full=1: m's probe files there, its ver passed and its full file gone (see the header): no jobs. At parse time
-    return (FULL and os.path.exists(ver_done(n)) and os.path.exists(dtm_file(n)) and os.path.exists(wdl_file(n))
-            and not os.path.exists(full_file(n)))
+    # full=1: m's probe files there and its ver passed (see the header): no jobs. At parse time
+    return FULL and all(map(os.path.exists, (ver_done(n), dtm_file(n), wdl_file(n))))
 
 
 for _m in MATERIALS:
     _n = name(_m)
     if finished(_n):
         # its full file, from its final files and those of the materials it leads into (only when a material still to
-        # build needs it)
+        # build needs it, and a stopped run did not leave it: ancient, as its age says nothing)
         rule:
             name: f'full_{_n}'
-            input: [dtm_file(_n), wdl_file(_n), ver_done(_n)] + [dtm_file(name(d)) for d in deps(_m)]
+            input: [ancient(f) for f in [dtm_file(_n), wdl_file(_n), ver_done(_n)] + [dtm_file(name(d)) for d in deps(_m)]]
             output: temp(full_file(_n))
             log: f'{D}/log/gen/{_n}.full.log'
             resources: mem_mb=claim(_n)

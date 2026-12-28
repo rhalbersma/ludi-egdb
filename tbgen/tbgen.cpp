@@ -82,6 +82,7 @@
 // <dir>: the store, <data>/<rules>/<board> (see probe_path)
 
 #include "../src/board.hpp"
+#include "../src/checkpoint.hpp"
 #include "../src/crc32c.hpp"
 #include "../src/durable_file.hpp"
 #include "../src/huge_pages.hpp"
@@ -374,6 +375,17 @@ public:
                 if (!g.all || g.P != size_ || tables != (one_ ? 1 : 2)) return {};
                 return { map_[0], map_[1] };
         }
+        // the values of a solved material, for a checkpoint
+        template<class Archive>
+        void state(Archive& a)
+        {
+                bool extra = !Archive::loading && tokens() != 0;
+                a(extra);
+                for (int side = 0; side < (one_ ? 1 : 2); ++side) {
+                        a.bulk(std::as_writable_bytes(std::span(map_[side], size_)));
+                        if (extra) a.bulk(std::as_writable_bytes(std::span(extra_[side], size_)));
+                }
+        }
         void put_slot(int side, std::uint64_t i, std::uint16_t v)
         {
                 if (one_ && side == 1) return;                  // a loop that still solves both sides: the same values again
@@ -643,6 +655,23 @@ std::size_t zdecompress(void* dst, std::size_t cap, void const* src, std::size_t
 {
         thread_local std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> const dx(ZSTD_createDCtx(), &ZSTD_freeDCtx);
         return ZSTD_decompressDCtx(dx.get(), dst, cap, src, n);
+}
+
+// The material being built as it stands, for a stop and a resume (src/checkpoint.hpp): checkpoint/<name>.ckpt in the store,
+// removed once its files are written. A stop (Ctrl-C, or SIGTERM) saves it within moments and exits; the next build of the
+// material goes on from there. A long build saves it every EGDB_CHECKPOINT minutes too (default 60; 0: on a stop only),
+// against a power cut. Only a material solved whole in the 8-bit cells has one (rung 0, the sink bytes)
+enum class Phase : std::uint8_t { solving, solved };
+checkpoint::Checkpoint* g_checkpoint = nullptr;
+template<class State>
+void save_checkpoint(Phase phase, std::string const& where, State const& state)
+{
+        auto const t = std::chrono::steady_clock::now();
+        auto const bytes = g_checkpoint->save([&](auto& a) { a(phase); state(a); });
+        bool const stop = g_checkpoint->stop_asked();
+        if (bytes) std::cout << rtb::date_time() << " checkpoint, " << where << ": " << thousands(*bytes) << " bytes, " << duration(seconds_since(t)) << (stop ? "; stopped" : "") << std::endl;
+        else std::cerr << rtb::date_time() << " checkpoint, " << where << ": not saved (" << g_checkpoint->path() << ")" << std::endl;
+        if (stop) std::_Exit(bytes ? checkpoint::stopped_status : 1);
 }
 
 // ---------------------------------------------------------------- one group: the generic engine (synthesis 7.9)
@@ -1032,6 +1061,70 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         // their lines (19 a group); the material's own lines sum them up. Neither do groups solved side by side
         bool const logged = alone && P >= (std::uint64_t(1) << 16);
         rtb::PassLog plog(n_tables, logged);
+
+        // where the sweeps are: their directions (as solve_group_rtb's), what the choice reads, the ply
+        static int const dir_mode = [] {
+                std::string const e = std::getenv("EGDB_RTB_DIR") ? std::getenv("EGDB_RTB_DIR") : "auto";
+                return e == "retro" ? 0 : e == "forward" ? 1 : 2;
+        }();
+        Dir const first_dir = dir_mode == 1 ? Dir::forward : Dir::retro;
+        struct Sweeps {
+                std::array<Dir, 2> dir_next;
+                std::array<std::uint64_t, 2> undecided;
+                std::array<std::uint64_t, 2> wins_into{};
+                int forward_sweeps = 0, ply = 0, idle = 0, n_closing = 0;
+        };
+        Sweeps sweeps{ .dir_next = { first_dir, first_dir }, .undecided = { P, P } };
+        auto& [dir_next, undecided, wins_into, forward_sweeps, ply, idle, n_closing] = sweeps;
+        // the reductions' snapshots (see reduce)
+        struct Chunk { std::uint64_t off = 0; std::uint32_t len = 0; };
+        struct Snapshot { int base = 0; std::vector<Chunk> chunk; };
+        std::vector<Snapshot> snaps;
+        PositionalFile snap;
+        std::atomic<std::uint64_t> snap_end{ 0 };
+        auto const open_snap = [&] {
+                if (snap) return;
+                auto f = PositionalFile::scratch(std::getenv("EGDB_SCRATCH") ? std::string(std::getenv("EGDB_SCRATCH")) : g_dir, "snapshots");
+                if (!f) { std::cerr << f.error() << std::endl; std::exit(1); }
+                snap = std::move(*f);
+        };
+        // pass 0's finished blocks and its losses, wins and draws, per table
+        std::array<std::vector<std::uint8_t>, 2> done;
+        std::array<std::array<std::uint64_t, 3>, 2> pass0{};
+        for (std::size_t k = 0; k < std::size_t(n_tables); ++k) {
+                done[k].assign(NB, 0);
+                snapz[k].resize(NB);
+                snap_mask[k].assign(NB, {});
+                snap_has[k].assign(256, 0);
+        }
+        // all of that and the cells, at rest: between two blocks of pass 0 or before a sweep
+        checkpoint::Checkpoint* const saved = alone && lent[0] ? g_checkpoint : nullptr;
+        auto const state = [&](auto& a) {
+                auto const value = [&](auto& x) { auto v = x.load(); a(v); x = v; };
+                a(base, sweeps, pass0);
+                value(max_depth);
+                value(snap_bytes);
+                value(snap_end);
+                for (std::size_t k = 0; k < std::size_t(n_tables); ++k) {
+                        a(done[k], hist[k], snap_mask[k], snap_has[k]);
+                        a.pieces(snapz[k]);
+                        a.bulk(std::as_writable_bytes(std::span(lent[k], P)));
+                }
+                std::uint64_t n = snaps.size();
+                a(n);
+                snaps.resize(n);
+                for (Snapshot& s : snaps) a(s.base, s.chunk);
+                if (snap_end != 0) { open_snap(); a.file(snap, snap_end); }
+        };
+        if (saved && saved->exists()) {
+                Phase phase{};
+                if (!saved->load([&](auto& a) { a(phase); state(a); })) {
+                        std::cout << "the checkpoint is damaged: from the start" << std::endl;
+                        saved->remove();
+                        return solve_group_engine<Cells>(g, sink, policy, M, alone);
+                }
+        }
+        auto const rest = [&](std::string const& where) { save_checkpoint(Phase::solving, where, state); };
         // pass 0, table by table (its blocks are the blocks of the sweeps, for the snapshot)
         auto const t0 = std::chrono::steady_clock::now();
         // an exit into a finished material: its outcome first, its depth only where it counts. (Not with the final files
@@ -1042,11 +1135,9 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 auto const& cells = t.cells;
                 int const col = t.k;
                 auto const tp = std::chrono::steady_clock::now();
-                std::atomic<std::uint64_t> p0_loss{ 0 }, p0_win{ 0 }, p0_draw{ 0 };
-                snapz[col].resize(NB);
-                snap_mask[col].assign(NB, {});
-                snap_has[col].assign(256, 0);
-                for_blocks(policy, P, [&](std::uint64_t lo, std::uint64_t hi) {
+                std::vector<std::uint8_t>& finished = done[std::size_t(col)];
+                auto const pass0_block = [&](std::uint64_t lo, std::uint64_t hi) {
+                        if (finished[lo / block_size] || (saved && saved->due())) return;
                         int md = 0;
                         std::uint64_t n_loss = 0, n_win = 0, n_draw = 0;
                         std::uint64_t const lo0 = lo;
@@ -1100,7 +1191,8 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 if (drawn) cells.put(id, EXIT_DRAW);     // else UNKNOWN: its exits (if any) all lose
                         });
                         note_depth(md);
-                        p0_loss += n_loss; p0_win += n_win; p0_draw += n_draw;
+                        auto& sum = pass0[std::size_t(col)];
+                        for (std::size_t k = 0; std::uint64_t const n : { n_loss, n_win, n_draw }) std::atomic_ref(sum[k++]).fetch_add(n, std::memory_order_relaxed);
                         for (std::size_t d = 0; d < 8; ++d)
                                 if (wins_at[d] != 0) std::atomic_ref<std::uint64_t>(hist[col][d]).fetch_add(wins_at[d], std::memory_order_relaxed);
                         if (!sdepth.empty()) {
@@ -1109,8 +1201,15 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 z.assign(buf, buf + zcompress(buf, sizeof buf, sdepth.data(), sdepth.size() * 2, 1));
                                 snap_bytes.fetch_add(z.size(), std::memory_order_relaxed);
                         }
-                });
-                plog.pass0(t.stm, P, p0_loss, p0_win, p0_draw, seconds_since(tp));
+                        finished[lo / block_size] = 1;
+                };
+                for (;;) {
+                        for_blocks(policy, P, pass0_block);
+                        auto const n = std::uint64_t(std::ranges::count(finished, std::uint8_t(1)));
+                        if (n == NB) break;
+                        rest(std::format("pass 0 of {}, {} of {} blocks", t.stm == 0 ? "White" : "Black", n, NB));
+                }
+                plog.pass0(t.stm, P, pass0[std::size_t(col)][0], pass0[std::size_t(col)][1], pass0[std::size_t(col)][2], seconds_since(tp));
         }
         std::atomic_ref(g_stats.pass0).fetch_add(seconds_since(t0), std::memory_order_relaxed);
         auto const t1 = std::chrono::steady_clock::now();
@@ -1152,20 +1251,11 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         // A snapshot's chunks go to a scratch file (in EGDB_SCRATCH, else the store; PositionalFile::scratch, so it
         // disappears with the process), only their places stay in memory: the memory does not grow with the number of
         // reductions
-        struct Chunk { std::uint64_t off = 0; std::uint32_t len = 0; };
-        struct Snapshot { int base; std::vector<Chunk> chunk; };
-        std::vector<Snapshot> snaps;
-        PositionalFile snap;
-        std::atomic<std::uint64_t> snap_end{ 0 };
         double t_reduce = 0;
         auto const reduce = [&](int nb) {
                 auto const tr = std::chrono::steady_clock::now();
                 Snapshot sn{ base, std::vector<Chunk>(2 * NB) };
-                if (!snap) {
-                        auto f = PositionalFile::scratch(std::getenv("EGDB_SCRATCH") ? std::string(std::getenv("EGDB_SCRATCH")) : g_dir, "snapshots");
-                        if (!f) { std::cerr << f.error() << std::endl; std::exit(1); }
-                        snap = std::move(*f);
-                }
+                open_snap();
                 int const old = base;
                 eng::Codec const Zc = Z;
                 for (int stm = 0; stm < n_tables; ++stm)
@@ -1206,17 +1296,10 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         };
 
         // the sweeps (the direction choice as solve_group_rtb's)
-        static int const dir_mode = [] {
-                std::string const e = std::getenv("EGDB_RTB_DIR") ? std::getenv("EGDB_RTB_DIR") : "auto";
-                return e == "retro" ? 0 : e == "forward" ? 1 : 2;
-        }();
         static double const alpha = std::getenv("EGDB_RTB_ALPHA") ? std::atof(std::getenv("EGDB_RTB_ALPHA")) : 2.0;
-        Dir dir_next[2] = { dir_mode == 1 ? Dir::forward : Dir::retro, dir_mode == 1 ? Dir::forward : Dir::retro };
-        std::uint64_t undecided[2] = { P, P };
-        std::uint64_t wins_into[2] = { 0, 0 };
-        int forward_sweeps = 0, ply = 0, idle = 0, n_closing = 0;
-        // the sweep of one side at a ply: its own table, and the other side's, which its moves and unmoves lead into
-        auto const sweep = [&](Table const& own, Table const& other, int const ply) {
+        // the sweep of one side at a ply: its own table, and the other side's, which its moves and unmoves lead into. false:
+        // cut short by a stop. A sweep may be run again from where it began: what it has marked it marks again, the same
+        auto const sweep = [&](Table const& own, Table const& other, int const ply) -> bool {
                 auto const& cells = own.cells;
                 bool const shared = own.same_cells(other);      // both views the same cells: a depth is acted on once
                 int const col = own.k, opp = other.k;           // the tables' own data
@@ -1244,9 +1327,10 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 bool const fwd = loss_phase && dir == Dir::forward;
                 forward_sweeps += fwd;
                 std::atomic<std::uint64_t> undecided_now{ 0 }, wins_now{ 0 }, scanned_now{ 0 }, losses_now{ 0 }, new_wins_now{ 0 };
-                std::atomic<bool> work{ false };
+                std::atomic<bool> work{ false }, cut{ false };
                 auto const ts = std::chrono::steady_clock::now();
                 for_blocks(policy, P, [&](std::uint64_t lo, std::uint64_t hi) {
+                        if (saved && saved->stopping()) { cut.store(true, std::memory_order_relaxed); return; }
                         std::uint64_t n_scan = 0, n_loss = 0;
                         wins_new = 0;
                         std::uint16_t sbuf[block_size];
@@ -1305,6 +1389,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         new_wins_now.fetch_add(wins_new, std::memory_order_relaxed);
                         if (any) work.store(true, std::memory_order_relaxed);
                 });
+                if (cut) return false;
                 undecided[col] = undecided_now.load();
                 wins_into[opp] = wins_now.load();
                 idle = work.load() ? 0 : idle + 1;
@@ -1316,13 +1401,16 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         std::string const plies = closing ? "N/A" : !ord ? "-" : par ? std::format("{}/{}", de, de + 1) : std::format("{}-{}/{}-{}", ply - 1, ply, ply, ply + 1);
                         plog.sweep(ply + 1, own.stm, fwd, plies, scanned_now, losses_now, new_wins_now, seconds_since(ts));
                 }
+                return true;
         };
         // the driver: the plies in turn, the sweep of the side ply mod 2 (White's at the even plies), its moves and
         // unmoves leading into the other side's table
-        for (;; ++ply) {
-                if (ord ? ply > max_depth.load() + 2 : idle == 2) break;
+        while (ord ? ply <= max_depth.load() + 2 : idle != 2) {
+                if (saved && saved->due()) rest(std::format("before sweep {}", ply + 1));
                 if (ord && (!in_win(ply + 1) || !in_loss(ply))) reduce(std::max(base, par ? (ply - 2) & ~1 : ply - 3));
-                sweep(table[std::size_t(ply % 2)], table[std::size_t(1 - ply % 2)], ply);
+                Sweeps const before = sweeps;
+                if (sweep(table[std::size_t(ply % 2)], table[std::size_t(1 - ply % 2)], ply)) ++ply;
+                else { sweeps = before; rest(std::format("before sweep {}", ply + 1)); }
         }
         double const t_sweeps = seconds_since(t1);
         plog.done(ply + 1, n_closing, ord ? max_depth.load() : -1, P * std::uint64_t(n_tables), seconds_since(t0));
@@ -1586,6 +1674,8 @@ void reset_peak_rss() { reset_peak_resident(); }
 // the resident set now, in bytes
 std::uint64_t rss_bytes() { return resident_bytes(); }
 
+std::string probe_tag(std::string const& kind);                  // what a file of that kind says it holds (below)
+
 // gen of material c: its values in memory (the 8-bit sink; group files at rung 1), the materials its moves lead into
 // read from their .dtm files, then its two probe files from the values in memory. No files besides the probe files
 // (and the group files of rung 1, removed at the end)
@@ -1625,6 +1715,27 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         else sink = std::make_unique<ArraySink<std::uint16_t>>(mi);
         g_sink = sink.get();
         g_stats = {};
+        // the checkpoint, and where an earlier build of c stopped (see g_checkpoint)
+        std::optional<checkpoint::Checkpoint> saved;
+        auto* const whole = groups.size() == 1 && groups[0].all && g_eng.bits == 8 && g_eng.ordered ? dynamic_cast<ByteSink*>(sink.get()) : nullptr;
+        Phase phase = Phase::solving;
+        if (whole) {
+                auto const number = [](char const* name, double otherwise) { char const* const e = std::getenv(name); return e && *e ? std::atof(e) : otherwise; };
+                saved.emplace(dir + "/checkpoint/" + probe_name(c) + ".ckpt",
+                              std::format("tbgen 1 {} {} {} parity {} exits {} direct {} window {} sides {}", probe_tag("full"), probe_name(c), metric_name(), g_eng.parity, g_eng.exit_depths, g_esc,
+                                          number("EGDB_RTB_WINDOW", 0), sides(c)),
+                              std::chrono::milliseconds(std::int64_t(60'000 * number("EGDB_CHECKPOINT", 60))), std::int64_t(number("EGDB_CHECKPOINT_POLLS", 0)));
+                g_checkpoint = &*saved;
+                if (saved->exists()) {
+                        if (saved->load([&](auto& a) { a(phase); if (phase == Phase::solved) whole->state(a); }))
+                                std::cout << "resumed from " << saved->path() << (phase == Phase::solved ? ": solved, to be written" : "") << std::endl;
+                        else {
+                                std::cout << saved->path() << " is damaged, or of another build: from the start" << std::endl;
+                                saved->remove();
+                                phase = Phase::solving;
+                        }
+                }
+        }
         auto const t0 = std::chrono::steady_clock::now();
         std::uint64_t positions = 0;
         if (one_sided(c)) pair_twins(groups);
@@ -1640,7 +1751,8 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         std::vector<std::size_t> todo;                          // the groups to solve: the others' values come with their twins'
         for (std::size_t k = 0; k < groups.size(); ++k) if (!solved_with_twin(groups[k], k)) todo.push_back(k);
         std::size_t const solved = todo.size();
-        if (sink->keeps_groups())                               // in group order, the twins too
+        if (phase == Phase::solved) {}
+        else if (sink->keeps_groups())                          // in group order, the twins too
                 for (std::size_t k = 0; k < groups.size(); ++k) {
                         if (!solved_with_twin(groups[k], k)) { solve(k, policy, true); continue; }
                         groups[k].load();
@@ -1666,6 +1778,12 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         auto* const bytes_sink = dynamic_cast<ByteSink*>(sink.get());
         if (bytes_sink && bytes_sink->beyond()) { std::cerr << "a depth beyond the last escape token" << std::endl; return false; }
         if (bytes_sink && bytes_sink->tokens()) std::cout << "escape tokens: " << bytes_sink->tokens() << " positions beyond the direct range" << std::endl;
+        // solved: a stop from here on saves the values, while the files are being written
+        if (saved) {
+                auto const save_solved = [&] { save_checkpoint(Phase::solved, "solved", [&](auto& a) { whole->state(a); }); };
+                if (saved->due()) save_solved();
+                saved->on_stop(save_solved);
+        }
         // the counts (positions per depth index and side to move): the wins, the losses, the longest
         auto const depths = [&](int s, std::uint64_t lo, std::span<std::uint16_t> out) {
                 if (bytes_sink) bytes_sink->depths(s, lo, out);
@@ -1699,6 +1817,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         if (g_full) full_sub_tables(c, depths, policy, st);
         probe_sub_tables(c, depths, policy, st);
         FileBytes const fb = write_files(dir, c, st);
+        if (saved) { saved->finished(); saved->remove(); g_checkpoint = nullptr; }
         double const t_write = seconds_since(tw);
         std::uint64_t const peak_write = peak_rss_mb();
         g_sink = nullptr;
@@ -2008,7 +2127,7 @@ void write_bytes(std::string const& path, std::vector<std::uint8_t> const& bytes
 {
         std::filesystem::create_directories(std::filesystem::path(path).parent_path());
         sl::write_file(path + ".part", bytes.data(), bytes.size());
-        std::filesystem::rename(path + ".part", path);
+        if (!checkpoint::Checkpoint::publish(path + ".part", path)) { std::cerr << path << ": write failed" << std::endl; std::exit(1); }   // on the disk: the jobs that read it, and a run after a power cut, count on it
 }
 
 // The write log: a line per sub-table as its grammar is built (the file, the side to move, the slots, the capture

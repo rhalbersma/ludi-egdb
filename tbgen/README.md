@@ -52,8 +52,13 @@ and `ver_<m>`, interleaved: a material's ver is scheduled as soon as its probe f
   materials) through the Snakefile gives probe files equal byte for byte to those of the earlier pipeline. A store
   built without full files gets them from its probe files with `<toolchain>-tbgen full <dir> wp bp wm bm` (slow: it resolves every
   capture position through its captures).
-* **A finished material has no jobs**: once its ver has passed and its full file is gone (removed as temp, or never
-  written, as in a store built with `full=0`), its probe files are inputs like any source file, so a finished store has
+* **Stop and resume**: Ctrl-C (or SIGTERM to the process group) stops a run within moments, and the same command goes on
+  from there, also with other cores or memory. A gen that solves its material whole in memory first saves its state,
+  the cells and where pass 0 or the sweeps are, compressed and with checksums, in `checkpoint/<name>.ckpt`; its next
+  job goes on from it and removes it at the end. The other jobs begin again. A long gen saves its state every
+  `checkpoint=60` minutes too, against a power cut (`checkpoint=0`: on a stop only). A damaged checkpoint is refused,
+  and the material built from the start. Snakemake's settings for this are in `tbgen/profiles/default`.
+* **A finished material has no jobs**: once its ver has passed, its probe files are inputs like any source file, so a finished store has
   nothing to do whichever pipeline built it. A material still to build that leads into it (a store taken to more
   pieces) gets its full file back from rule `full_<m>`, the `full` command above, run only then and removed again once
   read.
