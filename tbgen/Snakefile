@@ -92,7 +92,7 @@ BASE = config.get('dir', 'data/international/6x6')   # <data>/<rules>/<board>
 PIECES = str(config.get('pieces', 6))
 SIDES = sorted(map(int, PIECES.split('v')), reverse=True) if 'v' in PIECES else None
 N = sum(SIDES) if SIDES else int(PIECES)
-# metric=dtm (default), or dtz: the distance to a capture or a man move, under the variant's K-ply rule. A dtz store has its
+# metric=dtm (default), or dtz: the distance to a capture or a man move, under the variant's K-move rule. A dtz store has its
 # own names (dtz/<name>.dtz, wdlk/<name>.wdlk, depk/<name>.depk, log/gen-dtz, log/ver-dtz), so both can be in one directory
 METRIC = str(config.get('metric', 'dtm'))
 if METRIC not in ('dtm', 'dtz'):

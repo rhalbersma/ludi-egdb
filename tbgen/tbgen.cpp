@@ -18,8 +18,8 @@
 // beyond, see g_esc). The metric decides which moves end the count (as in thompson86):
 //   dtm   none: the count runs to the end of the game
 //   dtc   captures and promotions (a conversion into another material)
-//   dtz   captures and man moves (the zeroing moves of the K-ply rule, see rule_plies)
-// After a goal move only the outcome of the position it leads to counts (win in 1 ply, or loss in 1 ply; dtz: in K + 1 if
+//   dtz   captures and man moves (the zeroing moves of the K-move rule, see rule_plies)
+// After a goal move only the outcome of the position it leads to counts (win in 1 ply, or loss in 1 ply; dtz: in 2K + 1 if
 // the rule makes it a draw, see goal_value).
 //
 // Materials. Two-sided: both sides to move, wins and losses, so only one of each pair of a material and its colour
@@ -194,16 +194,17 @@ constexpr int plies(std::uint16_t v) { return (v - 1) >> 1; }
 // the value of a position whose side to move has no move (no pieces included)
 constexpr std::uint16_t no_move_value() { return GIVEAWAY ? win(0) : loss(0); }
 
-// The K-ply rule (dtz only): a game is drawn after K plies by kings without a capture, unless the side to move has no moves
-// then. K is the variant's, or that of EGDB_MAX_REVERSIBLE (to test the rule on small boards); 0: no such rule. A win in
-// more than K plies, counted from a capture or a man move, is a draw under the rule, and so is a loss: a cursed win and a
-// blessed loss, as in Syzygy, with their exact plies all the same. A move that ends the count takes 1 ply, or K + 1 if it
-// leads to a cursed win or a blessed loss. With plies already counted, a win or a loss in n is real if they add up to K at most
-int const RULE_PLIES = [] {
-        char const* const e = std::getenv("EGDB_MAX_REVERSIBLE");
-        return e && *e ? std::max(0, std::atoi(e)) : GAME.draws.max_reversible_moves;
+// The K-move rule (dtz only), as the 50-move rule of chess: a game is drawn after K moves by each side, 2K plies, by kings
+// without a capture, unless the side to move has no moves then. K is the variant's (25 for international draughts, 40 for
+// checkers), or EGDB_K (to test the rule on small boards); 0: no such rule. A win in more than 2K plies, counted from a
+// capture or a man move, is a draw under the rule, and so is a loss: a cursed win and a blessed loss, as in Syzygy, with
+// their exact plies all the same. A move that ends the count takes 1 ply, or 2K + 1 if it leads to one of them.
+static_assert(GAME.draws.max_reversible_moves % 2 == 0);
+int const RULE_MOVES = [] {
+        char const* const e = std::getenv("EGDB_K");
+        return e && *e ? std::max(0, std::atoi(e)) : static_cast<int>(GAME.draws.max_reversible_moves) / 2;
 }();
-int rule_plies() { return g_metric == Metric::dtz ? RULE_PLIES : 0; }
+int rule_plies() { return g_metric == Metric::dtz ? 2 * RULE_MOVES : 0; }
 bool is_late(int n) { int const k = rule_plies(); return k != 0 && n > k; }
 
 // The outcome of a position, plies counted from 0. For the other side it is the opposite
@@ -255,7 +256,7 @@ bool stored(Material m) { return !HAS_MIRROR || !(std::tuple(m.bm, m.wm, m.bk, m
 // Nothing else: a build keeps the material in memory and writes its two probe files at the end.
 std::string probe_name(Material m) { return std::format("{:02}-{:02}-{:02}-{:02}-{:02}", m.pieces(), m.wp(), m.bp(), m.wm, m.bm); }
 // a dtz store has names of its own, so that both can be in one directory: dtz/<name>.dtz, wdlk/<name>.wdlk (the outcome under
-// the K-ply rule) and depk/<name>.depk, and its logs in log/gen-dtz and log/ver-dtz
+// the K-move rule) and depk/<name>.depk, and its logs in log/gen-dtz and log/ver-dtz
 enum FileKind { DEP, DEPTH, WDL };
 char const* file_kind(int k)
 {
@@ -359,7 +360,7 @@ std::uint16_t from_depth(int d)
 
 // The code of a win or a loss in a .dtm or .dtz file. Wins and losses share the codes, as the outcome, read first, tells them
 // apart. Of the dtm half the plies, rounded down: their parity is that of the outcome. Of the dtz the plies, or for a cursed
-// win and a blessed loss those beyond K + 1, the fewest they can have
+// win and a blessed loss those beyond 2K + 1, the fewest they can have
 int depth_code(int d)
 {
         if (g_metric == Metric::dtm) return (d - 1) >> 1;
@@ -1042,7 +1043,7 @@ struct Bits3 {
 struct Mode {
         int bits = 8;
         bool parity = false;            // dtm: wins odd, losses even (one code per two plies)
-        bool dtz = false;               // moves out count 1 ply, or K + 1 (goal_value)
+        bool dtz = false;               // moves out count 1 ply, or 2K + 1 (goal_value)
         bool exit_depths = false;       // an exit carries a depth (else every exit is a win, draw or loss in 1)
         bool ordered = true;            // the ply order (false: wdl only)
         bool generic = false;           // the generic engine for the byte cells too
@@ -2675,11 +2676,12 @@ std::string rules_name()
 }
 // (dep, dt3 and wd2: the side to move last in both tables, and the .dtm in half codes; the files tagged full, dtm and wdl had
 // both tables in the order of Black to move)
-// (dtz, wdlk and depk: with the K of the K-ply rule, 0 without one: a file of another K is refused)
+// (of a dtz store dtzK, wdlK and depK, e.g. wdl25 for international draughts, and wdl0 without a rule: a file of another
+// K is refused)
 std::string probe_tag(int kind)
 {
         static constexpr std::array dtm{ "dep", "dt3", "wd2" };
-        std::string const what = g_metric == Metric::dtz ? std::format("{}/{}", file_kind(kind), rule_plies()) : std::string(dtm[std::size_t(kind)]);
+        std::string const what = g_metric == Metric::dtz ? std::format("{}{}", kind == DEPTH ? "dtz" : kind == WDL ? "wdl" : "dep", RULE_MOVES) : std::string(dtm[std::size_t(kind)]);
         return rules_name() + " " + board_name() + " " + what;
 }
 
@@ -3176,7 +3178,7 @@ std::uint16_t value_from_moves(Pos const& p0, Outcome w)
         std::uint16_t best = no_move_value();
         bool first = true;
         ludi_moves::for_each_move(p0, [&](Move const& mv) {
-                // of a loss every move leads into a win; with a K-ply rule it matters whether that is a cursed one
+                // of a loss every move leads into a win; with a K-move rule it matters whether that is a cursed one
                 Outcome const next = w > 0 || rule_plies() != 0 ? next_file_wdl(p0, mv) : outcome::won;
                 if (w > 0 && next >= 0) return true;
                 std::uint16_t const x = move_value_of_outcome(p0, mv, next);
@@ -4053,7 +4055,7 @@ int main(int argc, char* argv[])
                         return 2;
                 }
                 if (g_metric == Metric::dtc) { std::cerr << "build: dtm or dtz (the probe files of dtc are not defined yet)" << std::endl; return 2; }
-                if (g_eng.dtz && !g_eng.signed_bytes() && rule_plies() != 0) { std::cerr << "build: the K-ply rule needs the engine of signed bytes" << std::endl; return 2; }
+                if (g_eng.dtz && !g_eng.signed_bytes() && rule_plies() != 0) { std::cerr << "build: the K-move rule needs the engine of signed bytes" << std::endl; return 2; }
                 if (par && !limit) g_threads = int(std::thread::hardware_concurrency());
                 g_dep = dep_from_env();
                 bool const ok = par ? build_material(a[1], mat_at(2), std::execution::par) : build_material(a[1], mat_at(2), std::execution::seq);
