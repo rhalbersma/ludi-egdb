@@ -25,6 +25,7 @@
 #include <new>
 #include <type_traits>
 #include <map>
+#include <numeric>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -384,6 +385,18 @@ void for_blocks(ExecutionPolicy&& policy, std::uint64_t n, F&& f)
         for (std::uint64_t s = 0; s < n; s += B) starts.push_back(s);
         auto const run = [&](std::uint64_t s) { f(s, std::min(n, s + B)); };
         std::for_each(policy, starts.begin(), starts.end(), run);
+}
+
+// the results of f(lo, hi) over the same blocks added up (std::transform_reduce); f must not depend on the order
+template<class T, std::uint64_t B = block_size, class ExecutionPolicy, class F>
+T reduce_blocks(ExecutionPolicy&& policy, std::uint64_t n, F&& f)
+{
+        static_assert(B > 0 && B % (8 * cache_line) == 0, "reduce_blocks: a block covers whole cache lines of every bit plane");
+        if (n == 0) return T{};
+        if (n <= B) return f(std::uint64_t(0), n);              // one block: run it here, as for_blocks does
+        std::vector<std::uint64_t> starts;
+        for (std::uint64_t s = 0; s < n; s += B) starts.push_back(s);
+        return std::transform_reduce(policy, starts.begin(), starts.end(), T{}, std::plus<>{}, [&](std::uint64_t s) { return f(s, std::min(n, s + B)); });
 }
 
 struct Plane {

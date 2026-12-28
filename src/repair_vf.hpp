@@ -736,26 +736,44 @@ struct WidePairing {
                 }
                 return select(cand);
         }
-        // the same, the counts kept (pair_wide updates them pass by pass): the candidates from the live keys, the keys
-        // whose count went to zero dropped from them
-        std::vector<std::uint32_t> live;
-        std::vector<std::uint64_t> listed = std::vector<std::uint64_t>(std::size_t(W) * W / 64, 0);
+        // The same, the counts kept (pair_wide updates them pass by pass). Only a pair with at least half the best count can
+        // be chosen (select), so the pairs lie in buckets by the binary order of their count (bit_width) and a choice reads
+        // the highest bucket in use and the one below it. A pair enters a bucket when its count comes into that order; the
+        // entry it leaves behind is dropped when its bucket is read. A pair too long for a symbol enters none.
+        std::array<std::vector<std::uint32_t>, 33> bucket;
+        std::vector<std::uint64_t> seen = std::vector<std::uint64_t>(std::size_t(W) * W / 64, 0);
         void add_count(std::uint32_t key, std::int64_t d)
         {
-                if (d == 0) return;
-                if (!(listed[key >> 6] >> (key & 63) & 1)) { listed[key >> 6] |= std::uint64_t(1) << (key & 63); live.push_back(key); }
-                count[key] = std::uint32_t(std::int64_t(count[key]) + d);
+                std::uint32_t const was = count[key], now = std::uint32_t(std::int64_t(was) + d);
+                count[key] = now;
+                int const b = std::bit_width(now);
+                if (b != std::bit_width(was) && b >= std::bit_width(min_count) && length[key / W] + length[key % W] <= maxlen) bucket[std::size_t(b)].push_back(key);
+        }
+        // the pairs of bucket b with their counts added to cand, its stale entries and those listed twice dropped
+        void read_bucket(int b, std::vector<std::pair<std::uint32_t, std::uint32_t>>& cand)
+        {
+                std::vector<std::uint32_t>& keys = bucket[std::size_t(b)];
+                std::erase_if(keys, [&](std::uint32_t key) {
+                        std::uint64_t const bit = std::uint64_t(1) << (key & 63);
+                        if (std::bit_width(count[key]) != b || (seen[key >> 6] & bit)) return true;
+                        seen[key >> 6] |= bit;
+                        return false;
+                });
+                for (std::uint32_t const key : keys) {
+                        seen[key >> 6] = 0;
+                        if (count[key] >= min_count) cand.push_back({ count[key], key });
+                }
         }
         bool choose_kept()
         {
                 std::vector<std::pair<std::uint32_t, std::uint32_t>> cand;
-                std::size_t w = 0;
-                for (std::uint32_t key : live) {
-                        if (count[key] == 0) { listed[key >> 6] &= ~(std::uint64_t(1) << (key & 63)); continue; }
-                        live[w++] = key;
-                        if (count[key] >= min_count && length[key / W] + length[key % W] <= maxlen) cand.push_back({ count[key], key });
+                int b = int(bucket.size());
+                while (cand.empty() && b > std::bit_width(min_count)) read_bucket(--b, cand);
+                if (!cand.empty() && b > std::bit_width(min_count)) {
+                        std::uint32_t const best = std::ranges::max(cand).first;
+                        read_bucket(b - 1, cand);
+                        std::erase_if(cand, [&](auto const& c) { return 2 * c.first < best; });
                 }
-                live.resize(w);
                 return select(cand);
         }
         // the batch from the candidates (count, pair); false: none

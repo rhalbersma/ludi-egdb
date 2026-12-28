@@ -31,15 +31,16 @@ As Ronald's `rtbgen` and `rtbver`, two programs; the Snakefile runs both in one 
 and `ver_<m>`, interleaved: a material's ver is scheduled as soon as its probe files exist, next to the other gens.
 
 * **`tbgen`** (`<toolchain>-tbgen`) builds one material per call, in the order of captures and promotions. It solves
-  the material in memory, reading the materials its moves lead into from their **full files** (pass 0 and the exits:
-  one read per lookup), and at the end writes, from the values still in memory, its own full file and then its two
-  **probe files**, which the search reads: one grammar at a time (the full file a side at a time, then the `.dtm` and
-  `.wdl` of each side), so the write needs no more memory than the probe files alone. No checks inside.
+  the material in memory, reading the materials its moves lead into from their **full files**, compressed and mapped,
+  nothing unpacked: the outcome of a move first, its depth only where it counts (of the winning moves if there are any, of
+  the losing ones only if every move loses). At the end it writes, from the values still in memory, its own full file
+  and then its two **probe files**, which the search reads: one grammar at a time. The `.dtm` gets one side to move
+  only, the one whose depths are the smaller in the full file; the `.wdl` has both. No checks inside.
 * **`tbver`** (`<toolchain>-tbver`, built from the same source with `-DEGDB_TBVER=1`) verifies one material in two
   steps. First its full file: every position of both sides, the capture positions too, against its moves, read from
   the full files of the materials it leads into and from its own. A table of distances that agrees with every move is
   the table: a draw stored as a win, or a win one ply too long, contradicts some position's moves. Then the probe
-  files against the full file, at every position without a capture: the `.dtm` holds its depth and the `.wdl` its
+  files against the full file, at every position without a capture: the `.dtm` holds its depth (of the side it has) and the `.wdl` its
   outcome. That is a comparison, no moves: the search resolves a capture position through its captures, into smaller
   materials whose probe files equal their full files in the same way, so by induction it finds the full file's value.
 * **A gen builds only on verified files**: it waits for the vers of the materials its moves lead into. A full file is
@@ -64,7 +65,7 @@ A store is `<data>/<rules>/<board>` (e.g. `data/international/6x6`), flat:
 |---|---|
 | `dtm/<name>.dtm` | the dtm of each side to move: the result |
 | `wdl/<name>.wdl` | the outcome of each side to move, from the same values |
-| `full/<name>.full` | intermediate: the depth index of every position, the capture positions too (a byte each, in blocks of 65,536 slots compressed by zstd: `src/value_file.hpp`); removed once every job that reads it is done |
+| `full/<name>.full` | intermediate: the outcome and the depth index of every position of both sides to move, the capture positions too, in the format of the probe files (the draws only in the outcomes); removed once every job that reads it is done |
 | `log/gen/<name>.log` | the gen job's log, and its `<name>.stats` (by default; `stats=0`: none; for a store built without them, `<toolchain>-tbgen stats <dir> wp bp wm bm` writes the same file from the probe files): positions per number of plies, and the longest win and loss with a position. A line per pass: pass 0 per side to move (the exits), then a sweep per ply with the depths it decides (`4/5`: the side to move's losses in 4 plies, the other side's wins in 5), `N/A` for the last ones, which only close the solve; the `done` line with the number of passes and the deepest value; a line per sub-table written (full, `.dtm`, `.wdl`, each White then Black to move; its bytes, bits per position and positions per byte, the capture positions counted) and one for the files |
 | `log/ver/<name>.log`, `<name>.ok` | the ver job's log, and its marker once the probe files passed |
 
@@ -79,15 +80,18 @@ per side to move (one for a material that is its own colour mirror).
 
 | file | value per position |
 |---|---|
-| `.dtm` | 0 a draw, else 1 + the plies. A win always takes an odd number of plies and a loss an even number, so the value carries its class |
+| `.dtm` | 1 + the plies (a draw: any value, the `.wdl` says so). A win always takes an odd number of plies and a loss an even number, so the value carries its class |
 | `.wdl` | the outcome (0 draw, 1 loss, 2 win) |
 
 The positions where the side to move has a capture are left out (don't-cares, filled with the value before them, so
-that runs extend); nothing else is. The lookup: a position whose side to move has a capture is the best of its
-captures, into smaller materials, recursively; any other position is one read. The grammar is built in memory from
+that runs extend), and in the `.dtm` the draws and the sub-table of one side to move. The lookup: a position whose side
+to move has a capture is the best of its captures, into smaller materials, recursively; any other is a read of the
+`.wdl`, and if it is not a draw one of the `.dtm`; a position of the side the `.dtm` lacks is found from its moves, which
+lead to the side it has. (`tbgen drop <dir> wp bp wm bm` drops the larger side of a `.dtm` with both, as `full=0` writes it.) The grammar is built in memory from
 the values in memory (`src/repair_vf.hpp`, `pair_wide`), one sub-table at a time on all the job's threads: the
 positions in a byte each while the symbols fit in one (in place in 16 bits beyond), cut into a part per thread at
-places no chosen pair crosses, the pair counts kept up to date by what each pass changes. The grammar is that of the
+places no chosen pair crosses, the pair counts kept up to date by what each pass changes, and the pairs in buckets by
+the binary order of their count, so that a pass chooses its batch from the two highest. The grammar is that of the
 single-threaded `compress_wide_source` symbol for symbol, so the files are byte-identical whatever the threads
 (`EGDB_REPAIR=ref` builds them with `compress_wide_source` instead). `tbgen reencode <dir> <out> wp bp wm bm` writes a
 finished material's `.dtm` and `.wdl` again from its `.dtm` into `<out>`, to compare. At 6 v 6 (`10-04-06-01-01`, 4
