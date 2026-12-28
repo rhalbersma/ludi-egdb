@@ -27,15 +27,15 @@ namespace ludi_moves {
 // The game on the board of board.hpp: the moves depend on nothing else of the variant.
 inline constexpr auto V = ludi::dctl::variant{ .rules = GAME.rules, .board = BOARD, .goals = GAME.goals };
 
-using State = ludi::dctl::basic_state<V>;
+using State = ludi::dctl::state<V>;
 using Set = State::set_type;
-using Captures = ludi::dctl::basic_jumps<V>;
-using Promotions = ludi::dctl::basic_promotions<V>;
-using ManMoves = ludi::dctl::basic_pawn_moves<V>;
-using KingMoves = ludi::dctl::basic_king_moves<V>;
-using Predecessors = ludi::dctl::basic_predecessor<V>;
+using Captures = ludi::dctl::jumps<V>;
+using Promotions = ludi::dctl::promotions<V>;
+using ManMoves = ludi::dctl::pawn_moves<V>;
+using KingMoves = ludi::dctl::king_moves<V>;
+using Predecessors = ludi::dctl::predecessor<V>;
 
-inline constexpr Set SQUARES = ludi::dctl::basic_mask<State::board_type>::squares;
+inline constexpr Set SQUARES = ludi::dctl::mask<State::board_type>::squares;
 static_assert(SQUARES.size() == std::size_t(N));
 
 // Ludi-dctl keeps a board in the orientation that takes the fewest bits. If that numbers the squares in the order of the
