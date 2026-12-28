@@ -94,14 +94,16 @@ SIDES = sorted(map(int, PIECES.split('v')), reverse=True) if 'v' in PIECES else 
 N = sum(SIDES) if SIDES else int(PIECES)
 # metric=dtm (default), or dtz: the distance to a capture or a man move, under the variant's K-move rule. A dtz store has its
 # own names (dtz/<name>.dtz, wdlk/<name>.wdlk, depk/<name>.depk, log/gen-dtz, log/ver-dtz), so both can be in one directory. Its
-# dependency files hold the outcomes only: a move out of a material ends the count
+# dependency files hold the outcomes only: a move out of a material ends the count. metric=dtc: the distance to a capture or a
+# promotion, likewise (dtc/<name>.dtc, wdlc/<name>.wdlc, depc/<name>.depc, log/gen-dtc, log/ver-dtc)
 METRIC = str(config.get('metric', 'dtm'))
-if METRIC not in ('dtm', 'dtz'):
-    raise ValueError(f'metric={METRIC}: dtm or dtz (dtc has no probe files yet)')
-DTZ = METRIC == 'dtz'
-KIND = {'depth': 'dtz', 'wdl': 'wdlk', 'dep': 'depk'} if DTZ else {'depth': 'dtm', 'wdl': 'wdl', 'dep': 'dep'}
-LOGS = '-dtz' if DTZ else ''            # log/gen, log/ver and log/check
-OF = ' dtz' if DTZ else ''              # the last argument of the commands that take a store
+if METRIC not in ('dtm', 'dtc', 'dtz'):
+    raise ValueError(f'metric={METRIC}: dtm, dtc or dtz')
+KIND = {'dtm': {'depth': 'dtm', 'wdl': 'wdl', 'dep': 'dep'},
+        'dtc': {'depth': 'dtc', 'wdl': 'wdlc', 'dep': 'depc'},
+        'dtz': {'depth': 'dtz', 'wdl': 'wdlk', 'dep': 'depk'}}[METRIC]
+LOGS = '' if METRIC == 'dtm' else f'-{METRIC}'  # log/gen, log/ver and log/check
+OF = '' if METRIC == 'dtm' else f' {METRIC}'    # the last argument of the commands that take a store
 D = BASE
 POLICY = config.get('policy', 'auto')   # auto: the large materials alone on all cores (see sched)
 BITS = str(config.get('bits', ''))      # the engine's cell: 8 (default; dtm needs it)

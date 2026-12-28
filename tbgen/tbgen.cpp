@@ -28,7 +28,7 @@
 // (layout A, see "the probe files" below): <dir>/dtm/<name>.dtm, half the plies of every position whose side to move
 // has no capture, and <dir>/wdl/<name>.wdl, its outcome. Nothing else is written. The materials a move leads into are
 // read from their .dtm files (pass 0 and the exits; a capture position there is the best of its captures). A dtz
-// store has files of its own (see file_kind); dtc has no probe files yet.
+// or dtc store has files of its own (see file_kind).
 //
 // Groups. Captures and promotions (and in dtz man moves, which end the count) are looked up forward in pass 0, in
 // finished files: no uncaptures. A dtm or dtc material is one group, with king moves and man moves inside; a dtz
@@ -50,7 +50,7 @@
 //
 // build: g++-14 -std=c++23 -O2 -march=native -I<ludi-dctl>/include -I<ludi-geom>/include -I<ludi-tree>/include -I<xstd-bits>/include -I<xstd-ints>/include
 //        -I<xstd-misc>/include -DEGDB_WIDTH=6 -DEGDB_HEIGHT=6 tbgen/tbgen.cpp -lzstd -ltbb -o international-6x6-tbgen
-// usage: tbgen build <dir> wp bp wm bm dtm|dtz [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [auto|groups|bytes|array] [nostats] [material|tempi|configuration] [mem=MB]
+// usage: tbgen build <dir> wp bp wm bm dtm|dtc|dtz [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [auto|groups|bytes|array] [nostats] [material|tempi|configuration] [mem=MB]
 //                                                            gen of one material (the probe files of the materials its
 //                                                            moves lead into must exist): its .dtm and .wdl files; the
 //                                                            sink by the claim mem=MB (auto: the bytes if rung 0 fits,
@@ -204,6 +204,9 @@ int const RULE_MOVES = [] {
         char const* const e = std::getenv("EGDB_K");
         return e && *e ? std::max(0, std::atoi(e)) : static_cast<int>(GAME.draws.max_reversible_moves) / 2;
 }();
+// whether a move out of a material ends the count (dtc, dtz): of the other materials a build then needs only the outcomes. Wins
+// and losses can take the same number of plies
+bool exits_end_count() { return g_metric != Metric::dtm; }
 int rule_plies() { return g_metric == Metric::dtz ? 2 * RULE_MOVES : 0; }
 bool is_late(int n) { int const k = rule_plies(); return k != 0 && n > k; }
 
@@ -221,9 +224,9 @@ char const* outcome_name(Outcome w)
         static constexpr std::array names{ "loss", "blessed loss", "draw", "cursed win", "win" };
         return names[std::size_t(w + 2)];
 }
-// in a file: 0 a draw, 1 a loss, 2 a win (dtm), else a loss, a blessed loss, a draw, a cursed win, a win from 0 to 4
-std::uint16_t outcome_code(Outcome w) { return std::uint16_t(g_metric == Metric::dtz ? w + 2 : w == outcome::drawn ? 0 : w == outcome::lost ? 1 : 2); }
-Outcome outcome_of_code(int code) { return Outcome(g_metric == Metric::dtz ? code - 2 : code == 0 ? outcome::drawn : code == 1 ? outcome::lost : outcome::won); }
+// in a file: 0 a draw, 1 a loss, 2 a win (dtm), else (dtc, dtz) a loss, a blessed loss, a draw, a cursed win, a win from 0 to 4
+std::uint16_t outcome_code(Outcome w) { return std::uint16_t(exits_end_count() ? w + 2 : w == outcome::drawn ? 0 : w == outcome::lost ? 1 : 2); }
+Outcome outcome_of_code(int code) { return Outcome(exits_end_count() ? code - 2 : code == 0 ? outcome::drawn : code == 1 ? outcome::lost : outcome::won); }
 
 // the value of a move that ends the count (dtc, dtz), for the side making it, from the outcome it leads to
 std::uint16_t goal_value(Outcome next)
@@ -256,13 +259,15 @@ bool stored(Material m) { return !HAS_MIRROR || !(std::tuple(m.bm, m.wm, m.bk, m
 // Nothing else: a build keeps the material in memory and writes its two probe files at the end.
 std::string probe_name(Material m) { return std::format("{:02}-{:02}-{:02}-{:02}-{:02}", m.pieces(), m.wp(), m.bp(), m.wm, m.bm); }
 // a dtz store has names of its own, so that both can be in one directory: dtz/<name>.dtz, wdlk/<name>.wdlk (the outcome under
-// the K-move rule) and depk/<name>.depk, and its logs in log/gen-dtz and log/ver-dtz
+// the K-move rule) and depk/<name>.depk, and its logs in log/gen-dtz and log/ver-dtz. So has a dtc store: dtc, wdlc and depc
 enum FileKind { DEP, DEPTH, WDL };
 char const* file_kind(int k)
 {
-        static constexpr std::array<std::array<char const*, 3>, 2> names{ { { "dep", "dtm", "wdl" }, { "depk", "dtz", "wdlk" } } };
-        return names[g_metric == Metric::dtz][std::size_t(k)];
+        static constexpr std::array<std::array<char const*, 3>, 3> names{ { { "dep", "dtm", "wdl" }, { "depc", "dtc", "wdlc" }, { "depk", "dtz", "wdlk" } } };
+        return names[std::size_t(g_metric)][std::size_t(k)];
 }
+// of the directories of a store's logs and checkpoints
+std::string store_suffix() { return g_metric == Metric::dtm ? "" : std::string("-") + metric_name(); }
 std::string probe_path(std::string const& dir, Material m, int kind) { return dir + "/" + file_kind(kind) + "/" + probe_name(m) + "." + file_kind(kind); }
 
 // A material that is its own colour mirror (the same men and the same kings on both sides) holds every position twice:
@@ -344,7 +349,7 @@ bool quiet_for_both(Pos p)
 // The depth index d of a value (the build works in plies: 2n + 2 a win, 2n + 1 a loss), 0 a draw:
 //   dtm        1 + n for a win or a loss in n plies. A dtm win always takes an odd number of plies and a loss an even number
 //              (giveaway: the other way round, WIN_PARITY), so d carries its class
-//   dtz        the value itself: wins and losses can take the same number of plies
+//   dtc, dtz   the value itself: wins and losses can take the same number of plies
 // d below E is one byte; above, an escape token and an extra byte (see g_esc).
 int to_depth(std::uint16_t v)
 {
@@ -599,7 +604,7 @@ std::uint16_t probe(Pos const& p0)
 {
         if ((p0.m[p0.stm] | p0.k[p0.stm]).empty()) return no_move_value();             // no pieces, no move
         if (Input const* const in = g_inputs.find(material_of(p0))) {
-                if (g_metric == Metric::dtz) { std::cerr << "a depth asked of a dependency file of outcomes: " << fen_of(p0) << std::endl; std::abort(); }
+                if (exits_end_count()) { std::cerr << "a depth asked of a dependency file of outcomes: " << fen_of(p0) << std::endl; std::abort(); }
                 return from_depth(input_code(*in, p0));
         }
         Pos const p = build_pos(p0);
@@ -611,7 +616,7 @@ std::uint16_t probe(Pos const& p0)
 // the outcome of a position for the side to move
 Outcome probe_wdl(Pos const& p0)
 {
-        if (g_metric == Metric::dtz && !(p0.m[p0.stm] | p0.k[p0.stm]).empty())
+        if (exits_end_count() && !(p0.m[p0.stm] | p0.k[p0.stm]).empty())
                 if (Input const* const in = g_inputs.find(material_of(p0))) return outcome_of_code(input_code(*in, p0));
         return wdl_of(probe(p0));
 }
@@ -1053,11 +1058,11 @@ struct Bits3 {
 struct Mode {
         int bits = 8;
         bool parity = false;            // dtm: wins odd, losses even (one code per two plies)
-        bool dtz = false;               // moves out count 1 ply, or 2K + 1 (goal_value)
+        bool exits_end_count = false;               // moves out count 1 ply, or 2K + 1 (goal_value)
         bool exit_depths = false;       // an exit carries a depth (else every exit is a win, draw or loss in 1)
         bool ordered = true;            // the ply order (false: wdl only)
         bool generic = false;           // the generic engine for the byte cells too
-        bool signed_bytes() const { return bits == 8 && ordered && ((parity && exit_depths) || dtz) && !generic; }
+        bool signed_bytes() const { return bits == 8 && ordered && ((parity && exit_depths) || exits_end_count) && !generic; }
 };
 }
 eng::Mode g_eng;                                                // the engine's mode, from the command line
@@ -2094,7 +2099,7 @@ bool g_sink_auto = true;                                        // choose the si
 std::uint64_t input_bytes(Material c)
 {
         std::uint64_t inputs = 0;               // the dependency files compress less (no don't-cares): half a byte per position
-        for (Material const s : successors_of(c)) inputs += std::uint64_t(sides(s)) * mat_index(s).size / (g_dep && g_metric != Metric::dtz ? 2 : 4);
+        for (Material const s : successors_of(c)) inputs += std::uint64_t(sides(s)) * mat_index(s).size / (g_dep && !exits_end_count() ? 2 : 4);
         return inputs;
 }
 
@@ -2106,7 +2111,7 @@ MemoryNeed memory_need(Material c)
         m.slots = mi.size;
         for (auto const& g : groups) m.add(g);
         // a one-sided material: one side's positions; one table in the engine when it is solved whole (see solve_group_engine)
-        bool const one = one_sided(c), one_table = one && g_byte_sink && g_metric != Metric::dtc && g_eng.bits == 8 && std::ranges::all_of(groups, own_mirror_image);
+        bool const one = one_sided(c), one_table = one && g_byte_sink && (g_metric != Metric::dtc || g_eng.signed_bytes()) && g_eng.bits == 8 && std::ranges::all_of(groups, own_mirror_image);
         if (one) m.positions = m.slots;
         std::uint64_t const T = (one_table ? 1 : 2) * m.max_group;
         // 10 bit planes (has a move inside, every exit loses, exits lost by now, won, lost, four frontiers, candidates); the level
@@ -2187,7 +2192,7 @@ struct SideStats {
         }
 };
 
-std::string stats_path(std::string const& dir, Material c) { return dir + (g_metric == Metric::dtz ? "/log/gen-dtz/" : "/log/gen/") + probe_name(c) + ".stats"; }
+std::string stats_path(std::string const& dir, Material c) { return dir + "/log/gen" + store_suffix() + "/" + probe_name(c) + ".stats"; }
 
 // The stats file, log/gen/<name>.stats: per side to move, the legal positions won and lost in every number of plies (exact),
 // the draws, and the longest win and loss with a position (as rtbgen --stats). st: per stored side to move; in a one-sided
@@ -2369,7 +2374,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         Phase phase = Phase::solving;
         if (whole) {
                 auto const number = [](char const* name, double otherwise) { char const* const e = std::getenv(name); return e && *e ? std::atof(e) : otherwise; };
-                saved.emplace(dir + (g_metric == Metric::dtz ? "/checkpoint-dtz/" : "/checkpoint/") + probe_name(c) + ".ckpt",
+                saved.emplace(dir + "/checkpoint" + store_suffix() + "/" + probe_name(c) + ".ckpt",
                               std::format("tbgen 3 {} {} {} {} parity {} exits {} direct {} window {} sides {}", g_eng.signed_bytes() ? "signed" : "generic", probe_tag(DEP), probe_name(c), metric_name(), g_eng.parity, g_eng.exit_depths, g_esc,
                                           number("EGDB_RTB_WINDOW", 0), sides(c)),
                               std::chrono::milliseconds(std::int64_t(60'000 * number("EGDB_CHECKPOINT", 60))), std::int64_t(number("EGDB_CHECKPOINT_POLLS", 0)));
@@ -2464,7 +2469,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         reset_peak_rss();
         SubTables st;
         MemoryNeed const need = memory_need(c);
-        st.together = is_parallel_policy<ExecutionPolicy> && (g_metric == Metric::dtz ? 3 : 2) * need.table <= input_room(need);
+        st.together = is_parallel_policy<ExecutionPolicy> && (exits_end_count() ? 3 : 2) * need.table <= input_room(need);
         std::printf("%s writing: the sub-tables %s on %d threads (resident %s MB)\n", rtb::date_time().c_str(), st.together ? "side by side" : "one at a time", g_threads,
                     thousands(rss_bytes() >> 20).c_str());
         write_log_head();
@@ -2475,7 +2480,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                 if (st.depths != counts) { std::cerr << probe_name(c) << ": the depths differ from those counted while solving" << std::endl; return false; }
         }
         probe_sub_tables(c, depths, policy, st);
-        if (g_dep && g_metric == Metric::dtz) st.kept = kept_side(st);
+        if (g_dep && exits_end_count()) st.kept = kept_side(st);
         FileBytes const fb = write_files(dir, c, st);
         if (saved) { saved->finished(); saved->remove(); g_checkpoint = nullptr; }
         double const t_write = seconds_since(tw);
@@ -2693,7 +2698,8 @@ std::string rules_name()
 std::string probe_tag(int kind)
 {
         static constexpr std::array dtm{ "dep", "dt3", "wd2" };
-        std::string const what = g_metric == Metric::dtz ? std::format("{}{}", kind == DEPTH ? "dtz" : kind == WDL ? "wdl" : "depw", RULE_MOVES) : std::string(dtm[std::size_t(kind)]);
+        std::string const what = g_metric == Metric::dtz ? std::format("{}{}", kind == DEPTH ? "dtz" : kind == WDL ? "wdl" : "depw", RULE_MOVES)
+                                 : g_metric == Metric::dtc ? kind == DEP ? "depwc" : file_kind(kind) : std::string(dtm[std::size_t(kind)]);
         return rules_name() + " " + board_name() + " " + what;
 }
 
@@ -2951,7 +2957,7 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
                 return sides;
         };
         auto const wdl = terminals(0, [&](int d) { return std::uint16_t(outcome[std::size_t(d)]); });
-        auto const dtm = !captures ? terminals(1, [](int d) { return std::uint16_t(depth_code(d)); }) : g_metric == Metric::dtz ? wdl : terminals(0, [](int d) { return std::uint16_t(d); });
+        auto const dtm = !captures ? terminals(1, [](int d) { return std::uint16_t(depth_code(d)); }) : exits_end_count() ? wdl : terminals(0, [](int d) { return std::uint16_t(d); });
         // a source of the terminals of side s, without the draws (k = 0) or with them (k = 1); a don't-care gets the more
         // common one, so the lesser terminal, of those of the stored slots next to it on either side
         auto const source = [&](int s, std::size_t k, std::array<Terminals, 2> const& sides) {
@@ -3005,7 +3011,7 @@ template<class Depths, class ExecutionPolicy>
 void dep_sub_tables(Material c, Depths const& depths, ExecutionPolicy const& policy, SubTables& out)
 {
         sub_tables_from(c, depths, policy, true, out);
-        if (g_metric != Metric::dtz && out.t[0].size() == 2) out.kept = sub_table_bytes(out.t[0][1]) < sub_table_bytes(out.t[0][0]);
+        if (!exits_end_count() && out.t[0].size() == 2) out.kept = sub_table_bytes(out.t[0][1]) < sub_table_bytes(out.t[0][0]);
 }
 
 // the side to move that a .dtz with both keeps: the one whose sub-table is the smaller (as the command drop)
@@ -3654,14 +3660,14 @@ bool tbver_dep_material(std::string const& dir, Material c, ExecutionPolicy cons
         return ok;
 }
 
-// ver of material c of a dtz with the dependency files, which hold outcomes only: the depths come from the .dtz. (1) c's values: of a
+// ver of material c of a dtz or a dtc with the dependency files, which hold outcomes only: the depths come from the .dtz. (1) c's values: of a
 // side to move that the .dtz has, its depths, and the capture positions from their moves, into other materials; then, of a side it
 // lacks, every position from its moves. (2) The .wdlk at every position without a capture, and the dependency file at every
 // position, against their outcomes. (3) The depths of the .dtz against the moves. So the moves of every position are made once.
 // EGDB_TBVER_FAULT=k changes one depth of the .dtz (of the first win or loss from slot k on, by a ply), or with
 // EGDB_TBVER_FAULT_CAPTURE=1 one outcome of the dependency file at a capture position, before the checks, to test them.
 template<class ExecutionPolicy>
-bool tbver_dtz_material(std::string const& dir, Material c, ExecutionPolicy const& policy)
+bool tbver_outcomes_material(std::string const& dir, Material c, ExecutionPolicy const& policy)
 {
         if (!stored(c)) { std::cerr << probe_name(c) << " is the mirror of a stored material" << std::endl; return false; }
         auto const t0 = std::chrono::steady_clock::now();
@@ -4059,10 +4065,10 @@ int main(int argc, char* argv[])
         init_cc();
         g_granularity = Granularity::material;             // tbgen's default: the whole material class (dtz: by total tempo)
         std::vector<std::string> a(argv + 1, argv + argc);
-        // the last argument dtz: the command is about a dtz store (build, longest, checkall, cmp86 and plan name the metric themselves)
+        // the last argument dtz or dtc: the command is about such a store (build, longest, checkall, cmp86 and plan name the metric themselves)
         if (static constexpr std::array own{ "build", "longest", "checkall", "cmp86", "plan", "configure" };
-            a.size() > 1 && a.back() == "dtz" && std::ranges::find(own, a[0]) == own.end()) {
-                g_metric = Metric::dtz;
+            a.size() > 1 && (a.back() == "dtz" || a.back() == "dtc") && std::ranges::find(own, a[0]) == own.end()) {
+                g_metric = a.back() == "dtz" ? Metric::dtz : Metric::dtc;
                 a.pop_back();
         }
 #if EGDB_TBVER
@@ -4072,7 +4078,7 @@ int main(int argc, char* argv[])
                 std::cout << board_name() << ' ' << base_rules() << " mirror=" << mirror_name() << " men=" << start_men() << " objective=" << objective_name() << std::endl;
                 return 0;
         }
-        if (a.size() != 5 && a.size() != 6) { std::cerr << "usage: tbver <dir> wp bp wm bm [seq|par|threads=N] [dtz]" << std::endl; return 2; }
+        if (a.size() != 5 && a.size() != 6) { std::cerr << "usage: tbver <dir> wp bp wm bm [seq|par|threads=N] [dtz|dtc]" << std::endl; return 2; }
         {
                 int const wp = std::stoi(a[1]), bp = std::stoi(a[2]), wm = std::stoi(a[3]), bm = std::stoi(a[4]);
                 if (wm < 0 || bm < 0 || wm > wp || bm > bp) { std::cerr << "not a material: wp bp wm bm" << std::endl; return 2; }
@@ -4081,7 +4087,7 @@ int main(int argc, char* argv[])
                 bool const par = a.size() == 6 && (a[5] == "par" || a[5].starts_with("threads="));
                 std::optional<ThreadLimit> limit;
                 if (a.size() == 6 && a[5].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[5].substr(8))); limit.emplace(g_threads); }
-                bool const ok = g_dep && g_metric == Metric::dtz ? (par ? tbver_dtz_material(a[0], c, std::execution::par) : tbver_dtz_material(a[0], c, std::execution::seq))
+                bool const ok = g_dep && exits_end_count() ? (par ? tbver_outcomes_material(a[0], c, std::execution::par) : tbver_outcomes_material(a[0], c, std::execution::seq))
                               : g_dep ? (par ? tbver_dep_material(a[0], c, std::execution::par) : tbver_dep_material(a[0], c, std::execution::seq))
                                        : (par ? tbver_material(a[0], c, std::execution::par) : tbver_material(a[0], c, std::execution::seq));
                 return ok ? 0 : 1;
@@ -4093,7 +4099,7 @@ int main(int argc, char* argv[])
                 std::cout << board_name() << ' ' << base_rules() << " mirror=" << mirror_name() << " men=" << start_men() << " objective=" << objective_name() << std::endl;
                 return 0;
         }
-        if (a.empty()) { std::cerr << "usage: tbprobe <dir> [FEN...|-] [dtz]   (no FEN: the start position; -: the FENs on stdin, one per line)" << std::endl; return 2; }
+        if (a.empty()) { std::cerr << "usage: tbprobe <dir> [FEN...|-] [dtz|dtc]   (no FEN: the start position; -: the FENs on stdin, one per line)" << std::endl; return 2; }
         {
                 std::vector<std::string> fens(a.begin() + 1, a.end());
                 if (fens.size() == 1 && fens[0] == "-") {
@@ -4152,7 +4158,7 @@ int main(int argc, char* argv[])
                         else { std::cerr << "unknown option " << a[i] << std::endl; return 2; }
                 }
                 g_eng.parity = g_eng.ordered && g_metric == Metric::dtm;
-                g_eng.dtz = g_metric == Metric::dtz;
+                g_eng.exits_end_count = exits_end_count();
                 g_eng.exit_depths = g_eng.ordered && (g_metric == Metric::dtm || (g_metric == Metric::dtc && g_granularity != Granularity::material));
                 // primary=wdl: the depths as a by-product of a 4-bit table (a reduction every other ply is the log)
                 if (primary_wdl && !bits_given) g_eng.bits = 4;
@@ -4160,8 +4166,7 @@ int main(int argc, char* argv[])
                         std::cerr << "bits: 8 for every target; 4 for wdl, dtz and dtc with exits in 1 (dtc: whole-material groups); 3 and 2 for wdl" << std::endl;
                         return 2;
                 }
-                if (g_metric == Metric::dtc) { std::cerr << "build: dtm or dtz (the probe files of dtc are not defined yet)" << std::endl; return 2; }
-                if (g_eng.dtz && !g_eng.signed_bytes() && rule_plies() != 0) { std::cerr << "build: the K-move rule needs the engine of signed bytes" << std::endl; return 2; }
+                if (!g_eng.signed_bytes() && rule_plies() != 0) { std::cerr << "build: the K-move rule needs the engine of signed bytes" << std::endl; return 2; }
                 if (par && !limit) g_threads = int(std::thread::hardware_concurrency());
                 g_dep = dep_from_env();
                 bool const ok = par ? build_material(a[1], mat_at(2), std::execution::par) : build_material(a[1], mat_at(2), std::execution::seq);
@@ -4195,7 +4200,7 @@ int main(int argc, char* argv[])
         }
         if (a.size() == 6 && a[0] == "drop") return drop_side(a[1], mat_at(2)) ? 0 : 1;      // drop <dir> wp bp wm bm
         if (a.size() >= 2 && a[0] == "probe") return probe_positions(a[1], std::vector<std::string>(a.begin() + 2, a.end())) ? 0 : 1;
-        std::cerr << "usage: tbgen build <dir> wp bp wm bm dtm|dtz [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [auto|groups|bytes|array] [nostats] [material|tempi|configuration] [mem=MB]"
+        std::cerr << "usage: tbgen build <dir> wp bp wm bm dtm|dtc|dtz [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [auto|groups|bytes|array] [nostats] [material|tempi|configuration] [mem=MB]"
                      " | bench n [samples] | configure n dtm|dtc|dtz [granularity] | check <dir> <name> | checkall <dir> n dtm | longest <dir> n dtm | serve <dir> [white black] | cmp86 <dir> <dir_thompson86> n dtm | probe <dir> [FEN...] | dep <dir> wp bp wm bm [threads=N] | stats <dir> wp bp wm bm [threads=N] | reencode <dir> <out> wp bp wm bm [threads=N]" << std::endl;
         return 2;
 }

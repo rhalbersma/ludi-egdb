@@ -162,7 +162,13 @@ A material is solved one total tempo at a time, with only king moves inside, by 
 two, as wins and losses can both take any number, and a window has 125 plies. Only a material whose configurations all have the same
 total tempo (such as one of kings) has checkpoints; a dtz build of another begins again after a stop.
 
-dtc has no probe files yet.
+## dtc
+
+`tbgen build <dir> wp bp wm bm dtc` (Snakefile: `metric=dtc`) builds the distance to a capture or a promotion, for rules that
+count from those (article 8.5 of the Russian and Brazilian rules) and to compare with lists of such distances. The files are
+`dtc/<name>.dtc`, `wdlc/<name>.wdlc` and the dependency file `depc/<name>.depc`, and the logs are in `log/gen-dtc` and `log/ver-dtc`; `dtc`
+is the last argument of the other commands, as `dtz` is. From the other materials it needs the outcomes only, as a dtz does. Inside,
+a man move counts a ply, so a material is solved as a whole, as a dtm is, and has checkpoints. There is no K-move rule in it.
 
 **The pieces of a run.** `12` names every material of at most 12 pieces, `6v6` every material of at most 6 pieces
 against at most 6: `tbgen plan 6v6 dtm`, `pieces=6v6` for the Snakefile. A game that starts with 6 men a side never
@@ -242,8 +248,8 @@ dependency file holds.
 
 `engine=generic` takes the loop before it (`solve_group_engine`, synthesis 7.9): rtbgen's sweeps with rtbgenp's codes, a sliding
 window with reductions, a direction (forward or retrograde) chosen per sweep, over cells of 8, 4 or 3 bits.
-* `dtm`: 8 bits. `dtz`: without the K-move rule only (`EGDB_K=0`). (dtc, which the engine also builds, and the
-  wdl target wait for probe files of their own; `build` refuses them for now.)
+* `dtm`: 8 bits. `dtz`: without the K-move rule only (`EGDB_K=0`). `dtc` too. (The wdl target
+  waits for probe files of its own; `build` refuses it for now.)
 * `tempi` and `configuration` cut a material into finer groups (man moves become exits with their depths).
 * The older loops stay available by name as references: `cell8`, `rtb`, `frontier`, `scan` (and for dtc and dtz
   `wdl3`, `wdl2`, `wdlz`).
