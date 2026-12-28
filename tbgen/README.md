@@ -170,6 +170,27 @@ count from those (article 8.5 of the Russian and Brazilian rules) and to compare
 is the last argument of the other commands, as `dtz` is. From the other materials it needs the outcomes only, as a dtz does. Inside,
 a man move counts a ply, so a material is solved as a whole, as a dtm is, and has checkpoints. There is no K-move rule in it.
 
+## The 7 moves of Frisian draughts
+
+In Frisian draughts two kings have to win against one within 7 moves of each side, 14 plies. That is a limit on one ending, not on
+a kind of move, so it holds in all three metrics, `dtm` too, and it changes who wins in larger endings, which have no limit of
+their own. The builder reads it from the variant in Ludi-dctl (`draws.endgames`), and `EGDB_K=0` turns it off.
+
+* In two kings against one the last real win of the side to move is in 13 plies, its 7th move, and its last real loss in 14. A
+  later one is a cursed win or a blessed loss. So is a win whose last capture comes on the 8th move, after a king given up on the
+  7th: a `dtc` or `dtz` of 14 plies for the side to move.
+* In every other material the cursed wins and blessed losses come only from the materials it leads to. A win is cursed if there is
+  no real one, and a loss is blessed if a move avoids the real ones. Its own values are real, in any number of plies.
+* The outcomes in the `.wdl` files are the five of the table above, in every metric, and a dependency file has them too.
+* The values have their exact plies, and those of the cursed and the blessed count from 1,000 on, beyond every real one (a build
+  whose real values come near that stops with an error). So on the line of values a cursed win lies between the draws and the real wins, the
+  order is that of what a side prefers, and the engine, its windows and its waiting lists need nothing else.
+* The commands show the plies without the 1,000, as `cursed win in 19 plies`; `serve` gives such a position as a draw. The
+  `.stats` file counts the cursed wins under `wins` and the blessed losses under `losses`, and lists them on lines of their own.
+* The tag has the rule (`frisian 10x10 dt3 2v1:7`), and files without it are refused.
+
+On 10x10 with up to 4 pieces 329,314 of the 49,554,180 positions are cursed or blessed, the same ones in the three metrics.
+
 **The pieces of a run.** `12` names every material of at most 12 pieces, `6v6` every material of at most 6 pieces
 against at most 6: `tbgen plan 6v6 dtm`, `pieces=6v6` for the Snakefile. A game that starts with 6 men a side never
 leaves 6v6: 378 materials and 63,836,439,921 positions, against 833 materials for `12`. `plan` lists the jobs with

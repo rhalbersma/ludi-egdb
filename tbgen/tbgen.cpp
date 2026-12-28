@@ -207,8 +207,39 @@ int const RULE_MOVES = [] {
 // whether a move out of a material ends the count (dtc, dtz): of the other materials a build then needs only the outcomes. Wins
 // and losses can take the same number of plies
 bool exits_end_count() { return g_metric != Metric::dtm; }
-int rule_plies() { return g_metric == Metric::dtz ? 2 * RULE_MOVES : 0; }
+
+// The limit on an ending of so many kings against a lone king (Frisian draughts: two kings, 7 moves of each side, 14 plies): the
+// win has to be there within them, or the game is drawn. That is a rule of one ending, whatever the metric: a win in it in more
+// than 13 plies (the 8th move of the winner is its 15th ply; of a dtc or dtz a win in 14 is one with a last capture still to
+// come) is a cursed win, and a loss in more than 14 a blessed loss, and so are the wins and losses of the other materials that
+// lead to no other. In every material those count from FAR on, beyond any real one, so that the order of the values stays that
+// of what a side prefers, and the engine and the files need nothing else. EGDB_K, whatever it is, turns the rule off
+constexpr ludi::dctl::endgame LONE_KING = [] {
+        auto const& e = GAME.draws.endgames;
+        bool const only = e[0].max_moves != 0 && e[1].max_moves == 0 && e[0].min_kings == e[0].num_pieces && e[0].held_by == ludi::dctl::main_diagonal::anyone;
+        return only && GAME.draws.max_reversible_moves == 0 ? e[0] : ludi::dctl::endgame{};
+}();
+constexpr int FAR = 1000;
+bool const LONE_KING_RULE = LONE_KING.max_moves != 0 && !(std::getenv("EGDB_K") && *std::getenv("EGDB_K"));
+bool in_limited_ending(Material m)
+{
+        auto const against = [&](int wm, int wk, int bm, int bk) { return wm + bm == 0 && wk == LONE_KING.num_pieces && bk == 1; };
+        return LONE_KING_RULE && (against(m.wm, m.wk, m.bm, m.bk) || against(m.bm, m.bk, m.wm, m.wk));
+}
+// a value of the limited ending, its plies counted, to the one kept, and back
+std::uint16_t limited(std::uint16_t v)
+{
+        int const n = plies(v);
+        return v != 0 && n > LONE_KING.max_moves - is_win(v) && n <= FAR ? std::uint16_t(v + 2 * FAR) : v;
+}
+std::uint16_t counted(std::uint16_t v) { return v != 0 && plies(v) > FAR ? std::uint16_t(v - 2 * FAR) : v; }
+
+// a win in more than this many plies is cursed, and a loss blessed; 0: none
+int rule_plies() { return LONE_KING_RULE ? FAR : g_metric == Metric::dtz ? 2 * RULE_MOVES : 0; }
 bool is_late(int n) { int const k = rule_plies(); return k != 0 && n > k; }
+// the plies to show: of a cursed win those until it is there
+int shown_plies(int n) { return LONE_KING_RULE && n > FAR ? n - FAR : n; }
+bool five_outcomes() { return exits_end_count() || LONE_KING_RULE; }
 
 // The outcome of a position, plies counted from 0. For the other side it is the opposite
 using Outcome = std::int8_t;
@@ -225,8 +256,8 @@ char const* outcome_name(Outcome w)
         return names[std::size_t(w + 2)];
 }
 // in a file: 0 a draw, 1 a loss, 2 a win (dtm), else (dtc, dtz) a loss, a blessed loss, a draw, a cursed win, a win from 0 to 4
-std::uint16_t outcome_code(Outcome w) { return std::uint16_t(exits_end_count() ? w + 2 : w == outcome::drawn ? 0 : w == outcome::lost ? 1 : 2); }
-Outcome outcome_of_code(int code) { return Outcome(exits_end_count() ? code - 2 : code == 0 ? outcome::drawn : code == 1 ? outcome::lost : outcome::won); }
+std::uint16_t outcome_code(Outcome w) { return std::uint16_t(five_outcomes() ? w + 2 : w == outcome::drawn ? 0 : w == outcome::lost ? 1 : 2); }
+Outcome outcome_of_code(int code) { return Outcome(five_outcomes() ? code - 2 : code == 0 ? outcome::drawn : code == 1 ? outcome::lost : outcome::won); }
 
 // the value of a move that ends the count (dtc, dtz), for the side making it, from the outcome it leads to
 std::uint16_t goal_value(Outcome next)
@@ -239,7 +270,7 @@ std::uint16_t goal_value(Outcome next)
 // the better of two values for the side to move: the fastest win, else a draw, else the slowest loss
 std::uint16_t better(std::uint16_t a, std::uint16_t b)
 {
-        auto const key = [](std::uint16_t v) { return is_win(v) ? 1000 - plies(v) : v == 0 ? 0 : -1000 + plies(v); };
+        auto const key = [](std::uint16_t v) { return is_win(v) ? 4096 - plies(v) : v == 0 ? 0 : -4096 + plies(v); };
         return key(a) >= key(b) ? a : b;
 }
 
@@ -369,13 +400,13 @@ std::uint16_t from_depth(int d)
 // win and a blessed loss those beyond 2K + 1, the fewest they can have
 int depth_code(int d)
 {
-        if (g_metric == Metric::dtm) return (d - 1) >> 1;
+        if (g_metric == Metric::dtm) return (d - 1 - (is_late(d - 1) ? rule_plies() : 0)) >> 1;
         int const n = plies(std::uint16_t(d));
         return is_late(n) ? n - (rule_plies() + 1) : n;
 }
 int depth_of_code(int code, Outcome w)
 {
-        if (g_metric == Metric::dtm) return 1 + 2 * code + (w > 0 ? WIN_PARITY : 1 - WIN_PARITY);
+        if (g_metric == Metric::dtm) return 1 + 2 * code + (w > 0 ? WIN_PARITY : 1 - WIN_PARITY) + (w == outcome::cursed || w == outcome::blessed ? rule_plies() : 0);
         int const n = w == outcome::cursed || w == outcome::blessed ? code + rule_plies() + 1 : code;
         return w > 0 ? win(n) : loss(n);
 }
@@ -627,13 +658,23 @@ bool wins_at_once(Pos const& p, Move const& mv) { return BREAKTHROUGH && is_prom
 // the outcome of the position a move leads to, for its side to move
 Outcome next_wdl(Pos const& p, Move const& mv) { return wins_at_once(p, mv) ? outcome::lost : probe_wdl(mv.next); }
 
+// the value of a move that does not end the count, for the side making it, from that of the position it leads to: a ply more
+std::uint16_t moved(Pos const& p, Move const& mv, std::uint16_t v)
+{
+        if (v == 0) return 0;
+        bool const limit = LONE_KING_RULE && in_limited_ending(material_of(p));
+        if (limit && in_limited_ending(material_of(mv.next))) v = counted(v);
+        std::uint16_t const x = is_loss(v) ? win(plies(v) + 1) : loss(plies(v) + 1);
+        return limit ? limited(x) : x;
+}
+
 // the value of a move for the side making it: after a goal move only the outcome counts
 std::uint16_t move_value(Pos const& p, Move const& mv)
 {
         if (wins_at_once(p, mv)) return win(1);
         if (goal_move(p, mv)) return goal_value(probe_wdl(mv.next));
         std::uint16_t const v = probe(mv.next);
-        return is_loss(v) ? win(plies(v) + 1) : is_win(v) ? loss(plies(v) + 1) : 0;
+        return moved(p, mv, v);
 }
 
 // the value recomputed from the successors (for the checks)
@@ -2175,7 +2216,7 @@ struct SideStats {
                 auto const n = std::size_t(plies(v));
                 if (count.size() <= n) count.resize(n + 1, 0);
                 ++count[n];
-                longest = longer(longest, Longest{ plies(v), slot });
+                if (!LONE_KING_RULE || !is_late(plies(v))) longest = longer(longest, Longest{ plies(v), slot });
         }
         friend SideStats operator+(SideStats a, SideStats const& b)
         {
@@ -2210,8 +2251,11 @@ void write_stats_file(std::string const& dir, Material c, MatIndex const& mi, st
                 std::uint64_t const nw = std::reduce(S.win.begin(), S.win.end(), std::uint64_t(0));
                 std::uint64_t const nl = std::reduce(S.loss.begin(), S.loss.end(), std::uint64_t(0));
                 f << tm << "\twins\t" << nw << "\n" << tm << "\tdraws\t" << S.draws << "\n" << tm << "\tlosses\t" << nl << "\n";
-                for (std::size_t n = 0; n < S.win.size(); ++n) if (S.win[n]) f << tm << "\twin\t" << n << "\t" << S.win[n] << "\n";
-                for (std::size_t n = 0; n < S.loss.size(); ++n) if (S.loss[n]) f << tm << "\tloss\t" << n << "\t" << S.loss[n] << "\n";
+                auto const name = [](std::uint16_t v) {         // (of a K-move rule the plies tell)
+                        return std::format("\t{}\t{}\t", LONE_KING_RULE ? outcome_name(wdl_of(v)) : is_win(v) ? "win" : "loss", shown_plies(plies(v)));
+                };
+                for (std::size_t n = 0; n < S.win.size(); ++n) if (S.win[n]) f << tm << name(win(int(n))) << S.win[n] << "\n";
+                for (std::size_t n = 0; n < S.loss.size(); ++n) if (S.loss[n]) f << tm << name(loss(int(n))) << S.loss[n] << "\n";
                 auto const position = [&](Longest const& l) {
                         Pos p;
                         mi.pos(l.slot, mirrored ? 0 : side, p);
@@ -2256,7 +2300,7 @@ void write_counts(std::string const& dir, Material c, MatIndex const& mi, std::a
                         v.resize(std::size_t(plies(value)) + 1, 0);
                         v.back() = std::uint64_t(n);
                         s.draws -= std::uint64_t(n);
-                        (is_win(value) ? s.longest_win : s.longest_loss).plies = plies(value);
+                        if (!LONE_KING_RULE || !is_late(plies(value))) (is_win(value) ? s.longest_win : s.longest_loss).plies = plies(value);
                 }
                 Slots const first = reduce_blocks<Slots>(policy, mi.size, [&](std::uint64_t lo, std::uint64_t hi) {
                         std::array<std::uint16_t, block_size> v;
@@ -2438,9 +2482,11 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                 saved->on_stop(save_solved);
         }
         // the counts (positions per depth index and side to move): the wins, the losses, the longest
+        bool const limit = in_limited_ending(c);                // its values as they are kept, from here on
         auto const depths = [&](int s, std::uint64_t lo, std::span<std::uint16_t> out) {
                 if (bytes_sink) bytes_sink->depths(s, lo, out);
                 else for (std::uint16_t& d : out) d = std::uint16_t(to_depth(sink->at(s, lo++)));
+                if (limit) std::ranges::transform(out, out.begin(), [](std::uint16_t d) { return std::uint16_t(to_depth(limited(from_depth(d)))); });
         };
         std::array<std::uint64_t, 2> wins{}, losses{};
         std::uint64_t late = 0;                                 // the cursed wins and blessed losses among them, as stored
@@ -2448,7 +2494,10 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         int longest = 0;
         for (int side = 0; side < sides(c); ++side) {
                 Counts& found = counts[std::size_t(side)];
-                if (bytes_sink && bytes_sink->solved()) found = bytes_sink->solved()->counts[std::size_t(side)];
+                if (bytes_sink && bytes_sink->solved()) {
+                        if (limit) for (auto const& [value, n] : bytes_sink->solved()->counts[std::size_t(side)]) found[limited(value)] += n;
+                        else found = bytes_sink->solved()->counts[std::size_t(side)];
+                }
                 else {
                         DepthCounts const n = depth_counts(c, side, depths, policy);
                         for (std::size_t d = 1; d < DEPTHS; ++d) if (n[d] != 0) found.emplace_hint(found.end(), from_depth(int(d)), std::int64_t(n[d]));
@@ -2457,8 +2506,9 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                         (is_win(value) ? wins : losses)[std::size_t(side)] += std::uint64_t(n);
                         if (is_late(plies(value))) late += std::uint64_t(n);
                 }
-                if (!found.empty()) longest = std::max(longest, plies(found.rbegin()->first));
+                for (int const n : found | std::views::keys | std::views::transform(plies)) if (!LONE_KING_RULE || !is_late(n)) longest = std::max(longest, n);
         }
+        if (LONE_KING_RULE && 2 * longest > FAR) { std::cerr << "a win or a loss in " << longest << " plies, too near those counted from " << FAR << " on" << std::endl; return false; }
         if (g_write_stats) write_counts(dir, c, mi, counts, depths, policy);
         // the probe files, from the values in memory (as rtbgen compresses its tables before it exits): the dependency
         // file (for the gens and vers that read c, and c's own ver), then the sub-tables of the .dtm, White then Black to
@@ -2493,7 +2543,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         std::cout << "material " << probe_name(c) << " " << metric_name() << (g_group_files ? " group files" : g_byte_sink ? " bytes" : " array") << ": "
                   << thousands(groups.size()) << " groups" << (solved != groups.size() ? " (" + thousands(solved) + " solved, the others with their twins)" : std::string()) << ", " << thousands(positions) << " positions, " << thousands(mi.size) << " slots, wins " << thousands(wins[0]) << " / "
                   << thousands(wins[1]) << ", losses " << thousands(losses[0]) << " / " << thousands(losses[1]) << " (White / Black to move), longest " << longest
-                  << " plies" << (rule_plies() != 0 ? std::format(", {} cursed or blessed (more than {} plies)", thousands(late), rule_plies()) : std::string()) << ", peak RSS " << thousands(std::max(peak_solve, peak_write)) << " MB, " << duration(sec) << std::endl;
+                  << " plies" << (rule_plies() != 0 ? std::format(", {} cursed or blessed ({})", thousands(late), LONE_KING_RULE ? std::format("past the {} moves of {} kings against one", LONE_KING.max_moves / 2, LONE_KING.num_pieces) : std::format("more than {} plies", rule_plies())) : std::string()) << ", peak RSS " << thousands(std::max(peak_solve, peak_write)) << " MB, " << duration(sec) << std::endl;
         std::cout << "probe files " << probe_path(dir, c, DEPTH) << " " << thousands(fb.bytes[1]) << " bytes, " << probe_path(dir, c, WDL) << " " << thousands(fb.bytes[2]) << " bytes ("
                   << thousands(st.left_out) << " capture positions left out): solve " << duration(t_solve) << ", peak RSS " << thousands(peak_solve) << " MB; probe files " << duration(t_write) << ", peak RSS "
                   << thousands(peak_write) << " MB" << std::endl;
@@ -2658,7 +2708,7 @@ bool compare_thompson86(std::string const& dir, std::string const& dir86, int n)
 std::string show_value(std::uint16_t v)
 {
         if (v == 0) return "draw";
-        return std::string(outcome_name(wdl_of(v))) + " in " + std::to_string(plies(v)) + " plies";
+        return std::string(outcome_name(wdl_of(v))) + " in " + std::to_string(shown_plies(plies(v))) + " plies";
 }
 
 // ---------------------------------------------------------------- the probe files (layout A)
@@ -2700,7 +2750,7 @@ std::string probe_tag(int kind)
         static constexpr std::array dtm{ "dep", "dt3", "wd2" };
         std::string const what = g_metric == Metric::dtz ? std::format("{}{}", kind == DEPTH ? "dtz" : kind == WDL ? "wdl" : "depw", RULE_MOVES)
                                  : g_metric == Metric::dtc ? kind == DEP ? "depwc" : file_kind(kind) : std::string(dtm[std::size_t(kind)]);
-        return rules_name() + " " + board_name() + " " + what;
+        return rules_name() + " " + board_name() + " " + what + (LONE_KING_RULE ? std::format(" {}v1:{}", LONE_KING.num_pieces, LONE_KING.max_moves / 2) : "");
 }
 
 // XXH64, seed 0, of n bytes, fed a page at a time
@@ -3191,8 +3241,7 @@ std::uint16_t move_value_of_outcome(Pos const& p, Move const& mv, Outcome w)
 {
         if (w == outcome::drawn) return 0;
         if (wins_at_once(p, mv) || goal_move(p, mv)) return goal_value(w);
-        int const n = plies(value_of_outcome(mv.next, w)) + 1;
-        return w < 0 ? win(n) : loss(n);
+        return moved(p, mv, value_of_outcome(mv.next, w));
 }
 
 std::uint16_t value_from_moves(Pos const& p0, Outcome w)
@@ -3785,7 +3834,8 @@ bool probe_positions(std::string const& dir, std::vector<std::string> fens)
 std::string best_line(Pos p, std::uint16_t v)
 {
         std::string line;
-        for (int n = plies(v); n > 0; --n) {
+        while (v != 0 && plies(v) > 0) {
+                Pos const from = p;
                 for (auto const& mv : ludi_moves::moves(p)) {
                         if (move_value(p, mv) != v) continue;
                         line += (line.empty() ? "" : " ") + notation(mv);
@@ -3793,7 +3843,8 @@ std::string best_line(Pos p, std::uint16_t v)
                         p = mv.next;
                         break;
                 }
-                v = is_win(v) ? loss(n - 1) : win(n - 1);
+                if (fen_of(p) == fen_of(from)) return line + " ?";      // no move of that value: the store is not sound
+                v = probe(p);
         }
         return line;
 }
@@ -3815,7 +3866,7 @@ bool serve(std::string const& dir, std::optional<std::pair<int, int>> kings)
         auto const in_store = [](Pos const& p) {                        // or the side to move has nothing left, and has lost
                 return (p.m[p.stm] | p.k[p.stm]).empty() || g_files.contains({ canonical(material_of(p)), 0 });
         };
-        auto const show = [](std::uint16_t v) { return v == 0 ? std::string("D") : (is_win(v) ? "W" : "L") + std::to_string(plies(v)); };
+        auto const show = [](std::uint16_t v) { return v == 0 || (LONE_KING_RULE && is_late(plies(v))) ? std::string("D") : (is_win(v) ? "W" : "L") + std::to_string(plies(v)); };
         auto const column = [](int i) { return GEO.pdn_col[std::size_t(i)]; };
         auto const rank = [](int i) { return BOARD_H - 1 - GEO.pdn_row[std::size_t(i)]; };
         auto const algebraic = [&](Move const& mv) {
@@ -3855,7 +3906,7 @@ bool serve(std::string const& dir, std::optional<std::pair<int, int>> kings)
                         for (std::uint64_t i = 0; i < g.P; ++i) {
                                 Pos const p = g.pos(i, side);
                                 std::uint16_t const v = probe(p);
-                                if (!is_win(v) || plies(v) < longest) continue;
+                                if (!is_win(v) || plies(v) < longest || (LONE_KING_RULE && is_late(plies(v)))) continue;
                                 bool const q = quiet_for_both(p);
                                 if (plies(v) == longest && q < quiet) continue;
                                 Pos const asked_for = side == 0 ? p : mirror(p);
@@ -3924,7 +3975,7 @@ bool print_longest(std::string const& dir, int n)
                                 for (std::uint64_t i = 0; i < g.P; ++i) {
                                         Pos const p = g.pos(i, s);
                                         std::uint16_t const v = probe(p);
-                                        if (!is_win(v) || plies(v) < longest) continue;
+                                        if (!is_win(v) || plies(v) < longest || (LONE_KING_RULE && is_late(plies(v)))) continue;
                                         if (plies(v) > longest) { longest = plies(v); count = 0; first = p; }
                                         ++count;
                                 }
@@ -4166,7 +4217,7 @@ int main(int argc, char* argv[])
                         std::cerr << "bits: 8 for every target; 4 for wdl, dtz and dtc with exits in 1 (dtc: whole-material groups); 3 and 2 for wdl" << std::endl;
                         return 2;
                 }
-                if (!g_eng.signed_bytes() && rule_plies() != 0) { std::cerr << "build: the K-move rule needs the engine of signed bytes" << std::endl; return 2; }
+                if (!g_eng.signed_bytes() && rule_plies() != 0) { std::cerr << "build: cursed wins need the engine of signed bytes" << std::endl; return 2; }
                 if (par && !limit) g_threads = int(std::thread::hardware_concurrency());
                 g_dep = dep_from_env();
                 bool const ok = par ? build_material(a[1], mat_at(2), std::execution::par) : build_material(a[1], mat_at(2), std::execution::seq);
