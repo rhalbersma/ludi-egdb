@@ -296,7 +296,8 @@ struct ThreadLimit {
 };
 int g_threads = 1;                                              // the threads of this run
 bool g_frozen = false;                                          // during the passes of a build: the probe files are only read
-// The dependency files (dep/<name>.dep: the depth of every position, the capture positions and the draws too), on for build, tbver and plan unless EGDB_DEP=0: a gen reads the dependency files of the materials its moves
+// The dependency files (dep/<name>.dep: the depth of every position, the capture positions and the draws too; depk/<name>.depk of a
+// dtz: the outcome of every position, for every move out of a material ends the count there), on for build, tbver and plan unless EGDB_DEP=0: a gen reads the dependency files of the materials its moves
 // lead into, and nothing else (a lookup is one read, never a capture search), and writes its own beside the final .dtm and .wdl; ver checks the dependency file against
 // the moves and the final files against the dependency file. They are intermediate: the Snakefile removes one once every job
 // that reads it is done. The other commands (probe, checkall, dep) read the final files
@@ -558,7 +559,7 @@ std::uint16_t move_value_of_outcome(Pos const& p, Move const& mv, Outcome w);
 bool g_inputs_in_memory = false;                                // every input decoded in memory (flatten_inputs)
 
 // Where the values of a finished material are, for the exits of the one being built: in its dependency file, mapped, the
-// depth index of every slot, which tells a win, a draw or a loss too, in one read. A direct table by the numbers of pieces, for a material and for its
+// depth index of every slot, which tells a win, a draw or a loss too, or of a dtz the outcome of every slot, in one read. A direct table by the numbers of pieces, for a material and for its
 // mirror (Inputs)
 struct Input {
         MatIndex const* index = nullptr;
@@ -585,18 +586,22 @@ public:
         }
 } g_inputs;
 
-std::uint16_t input_value(Input const& in, Pos const& p0)
+int input_code(Input const& in, Pos const& p0)
 {
         Pos const p = in.mirrored || (in.one && p0.stm == 1) ? mirror(p0) : p0;
         sl::Table const& T = *in.side[std::size_t(p.stm)];
-        return from_depth(int(T.fn(T, in.index->index(p))));
+        return int(T.fn(T, in.index->index(p)));
 }
 
-// the value of a position for the side to move: the material being built from its sink, a finished one from its .dtm file
+// the value of a position for the side to move: the material being built from its sink, a finished one from its .dtm file (in a
+// build of a dtz with the dependency files only the outcome of a finished one is there, see probe_wdl)
 std::uint16_t probe(Pos const& p0)
 {
         if ((p0.m[p0.stm] | p0.k[p0.stm]).empty()) return no_move_value();             // no pieces, no move
-        if (Input const* const in = g_inputs.find(material_of(p0))) return input_value(*in, p0);
+        if (Input const* const in = g_inputs.find(material_of(p0))) {
+                if (g_metric == Metric::dtz) { std::cerr << "a depth asked of a dependency file of outcomes: " << fen_of(p0) << std::endl; std::abort(); }
+                return from_depth(input_code(*in, p0));
+        }
         Pos const p = build_pos(p0);
         Material const m = material_of(p);
         if (m == g_current) return g_sink->read(p.stm, p);
@@ -604,7 +609,12 @@ std::uint16_t probe(Pos const& p0)
 }
 
 // the outcome of a position for the side to move
-Outcome probe_wdl(Pos const& p0) { return wdl_of(probe(p0)); }
+Outcome probe_wdl(Pos const& p0)
+{
+        if (g_metric == Metric::dtz && !(p0.m[p0.stm] | p0.k[p0.stm]).empty())
+                if (Input const* const in = g_inputs.find(material_of(p0))) return outcome_of_code(input_code(*in, p0));
+        return wdl_of(probe(p0));
+}
 
 // the objective's end of the game by a move: breakthrough's promotion wins for the side making it
 bool wins_at_once(Pos const& p, Move const& mv) { return BREAKTHROUGH && is_promotion(p, mv); }
@@ -2084,7 +2094,7 @@ bool g_sink_auto = true;                                        // choose the si
 std::uint64_t input_bytes(Material c)
 {
         std::uint64_t inputs = 0;               // the dependency files compress less (no don't-cares): half a byte per position
-        for (Material const s : successors_of(c)) inputs += std::uint64_t(sides(s)) * mat_index(s).size / (g_dep ? 2 : 4);
+        for (Material const s : successors_of(c)) inputs += std::uint64_t(sides(s)) * mat_index(s).size / (g_dep && g_metric != Metric::dtz ? 2 : 4);
         return inputs;
 }
 
@@ -2298,6 +2308,7 @@ DepthCounts depth_counts(Material c, int side, Depths const& depths, ExecutionPo
 }
 template<class Depths, class ExecutionPolicy>
 void dep_sub_tables(Material c, Depths const& depths, ExecutionPolicy const& policy, SubTables& out);
+int kept_side(SubTables const& st);
 template<class Depths, class ExecutionPolicy>
 void probe_sub_tables(Material c, Depths const& depths, ExecutionPolicy const& policy, SubTables& out);
 FileBytes write_files(std::string const& dir, Material c, SubTables const& st);
@@ -2453,7 +2464,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         reset_peak_rss();
         SubTables st;
         MemoryNeed const need = memory_need(c);
-        st.together = is_parallel_policy<ExecutionPolicy> && 2 * need.table <= input_room(need);
+        st.together = is_parallel_policy<ExecutionPolicy> && (g_metric == Metric::dtz ? 3 : 2) * need.table <= input_room(need);
         std::printf("%s writing: the sub-tables %s on %d threads (resident %s MB)\n", rtb::date_time().c_str(), st.together ? "side by side" : "one at a time", g_threads,
                     thousands(rss_bytes() >> 20).c_str());
         write_log_head();
@@ -2464,6 +2475,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                 if (st.depths != counts) { std::cerr << probe_name(c) << ": the depths differ from those counted while solving" << std::endl; return false; }
         }
         probe_sub_tables(c, depths, policy, st);
+        if (g_dep && g_metric == Metric::dtz) st.kept = kept_side(st);
         FileBytes const fb = write_files(dir, c, st);
         if (saved) { saved->finished(); saved->remove(); g_checkpoint = nullptr; }
         double const t_write = seconds_since(tw);
@@ -2676,12 +2688,12 @@ std::string rules_name()
 }
 // (dep, dt3 and wd2: the side to move last in both tables, and the .dtm in half codes; the files tagged full, dtm and wdl had
 // both tables in the order of Black to move)
-// (of a dtz store dtzK, wdlK and depK, e.g. wdl25 for international draughts, and wdl0 without a rule: a file of another
+// (of a dtz store dtzK, wdlK and depwK, e.g. wdl25 for international draughts, and wdl0 without a rule: a file of another
 // K is refused)
 std::string probe_tag(int kind)
 {
         static constexpr std::array dtm{ "dep", "dt3", "wd2" };
-        std::string const what = g_metric == Metric::dtz ? std::format("{}{}", kind == DEPTH ? "dtz" : kind == WDL ? "wdl" : "dep", RULE_MOVES) : std::string(dtm[std::size_t(kind)]);
+        std::string const what = g_metric == Metric::dtz ? std::format("{}{}", kind == DEPTH ? "dtz" : kind == WDL ? "wdl" : "depw", RULE_MOVES) : std::string(dtm[std::size_t(kind)]);
         return rules_name() + " " + board_name() + " " + what;
 }
 
@@ -2843,7 +2855,8 @@ void for_each_chunk(Depths const& depths, int side, std::uint64_t lo, std::uint6
 }
 
 // The sub-tables of the final files (captures = false) or of the dependency file (true: the capture positions are stored too).
-// The .dtm leaves out the draws, for the .wdl has them; the dependency file is one table of depths with the draws in it
+// The .dtm leaves out the draws, for the .wdl has them; the dependency file is one table of depths with the draws in it, or of a
+// dtz one of outcomes
 template<class Depths, class ExecutionPolicy>
 void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& policy, bool captures, SubTables& out)
 {
@@ -2916,7 +2929,7 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
         if (!captures) out.left_out = held[0].left + held[1].left;
         else for (std::size_t s : { 0, 1 })
                 for (std::size_t d = 1; d < DEPTHS; ++d) if (held[s].depths[d] != 0) out.depths[s].emplace_hint(out.depths[s].end(), from_depth(int(d)), std::int64_t(held[s].depths[d]));
-        // the terminals of a side: the values that occur, the most common first (of the dependency file the depth indices, of the .dtm their
+        // the terminals of a side: the values that occur, the most common first (of the dependency file the depth indices, or of a dtz the outcomes, of the .dtm their
         // halves, of the .wdl the outcomes), and per depth index its terminal
         struct Terminals {
                 std::vector<std::uint16_t> value;
@@ -2937,8 +2950,8 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
                 });
                 return sides;
         };
-        auto const dtm = captures ? terminals(0, [](int d) { return std::uint16_t(d); }) : terminals(1, [](int d) { return std::uint16_t(depth_code(d)); });
         auto const wdl = terminals(0, [&](int d) { return std::uint16_t(outcome[std::size_t(d)]); });
+        auto const dtm = !captures ? terminals(1, [](int d) { return std::uint16_t(depth_code(d)); }) : g_metric == Metric::dtz ? wdl : terminals(0, [](int d) { return std::uint16_t(d); });
         // a source of the terminals of side s, without the draws (k = 0) or with them (k = 1); a don't-care gets the more
         // common one, so the lesser terminal, of those of the stored slots next to it on either side
         auto const source = [&](int s, std::size_t k, std::array<Terminals, 2> const& sides) {
@@ -2987,13 +3000,16 @@ void probe_sub_tables(Material c, Depths const& depths, ExecutionPolicy const& p
 
 // The dependency file of material c, dep/<name>.dep: the depth index of every slot, the capture positions and the draws too,
 // both sides to move, for the gens and the vers that read c. The final .dtm then needs one side: the one whose depths
-// are the smaller here
+// are the smaller here. Of a dtz it holds the outcomes, which do not tell the smaller side: kept_side does
 template<class Depths, class ExecutionPolicy>
 void dep_sub_tables(Material c, Depths const& depths, ExecutionPolicy const& policy, SubTables& out)
 {
         sub_tables_from(c, depths, policy, true, out);
-        if (out.t[0].size() == 2) out.kept = sub_table_bytes(out.t[0][1]) < sub_table_bytes(out.t[0][0]);
+        if (g_metric != Metric::dtz && out.t[0].size() == 2) out.kept = sub_table_bytes(out.t[0][1]) < sub_table_bytes(out.t[0][0]);
 }
+
+// the side to move that a .dtz with both keeps: the one whose sub-table is the smaller (as the command drop)
+int kept_side(SubTables const& st) { return st.t[1].size() == 2 ? int(sub_table_bytes(st.t[1][1]) < sub_table_bytes(st.t[1][0])) : -1; }
 
 // the files of material c from their sub-tables (those built): each the sub-tables concatenated (syzygy_layouts' pack),
 // the tag in the header, the XXH64 after the end (seal_probe_file); written to <path>.part, then renamed. A line in the log
@@ -3538,7 +3554,7 @@ bool sound_inputs(Material c, ExecutionPolicy const& policy)
         });
 }
 
-// ver of material c with the dependency files (the default; EGDB_DEP=0: tbver_material). (1) The successor check: c's values read from its dependency file
+// ver of material c of a dtm with the dependency files (the default; EGDB_DEP=0: tbver_material). (1) The successor check: c's values read from its dependency file
 // (dep/<name>.dep, every position), and every position stored, the capture positions too, against its
 // moves: into c from those values, into the other materials from their dependency files (one read each, verified by their own
 // vers). (2) The final files: at every position without a capture, the .dtm holds the dependency file's depth index and the
@@ -3635,6 +3651,95 @@ bool tbver_dep_material(std::string const& dir, Material c, ExecutionPolicy cons
                   << duration(t_succ) << "), " << against_moves.depths << " differ; " << thousands(files.compared) << " positions of the ." << file_kind(DEPTH) << " and ." << file_kind(WDL) << " compared with the dependency file ("
                   << duration(t_cmp) << "), " << files.depths << " ." << file_kind(DEPTH) << " and " << files.outcomes << " ." << file_kind(WDL) << " differ; " << duration(seconds_since(t0)) << ", peak RSS "
                   << peak_rss_mb() << " MB" << (ok ? ", ok" : ", DIFFERENCES") << std::endl;
+        return ok;
+}
+
+// ver of material c of a dtz with the dependency files, which hold outcomes only: the depths come from the .dtz. (1) c's values: of a
+// side to move that the .dtz has, its depths, and the capture positions from their moves, into other materials; then, of a side it
+// lacks, every position from its moves. (2) The .wdlk at every position without a capture, and the dependency file at every
+// position, against their outcomes. (3) The depths of the .dtz against the moves. So the moves of every position are made once.
+// EGDB_TBVER_FAULT=k changes one depth of the .dtz (of the first win or loss from slot k on, by a ply), or with
+// EGDB_TBVER_FAULT_CAPTURE=1 one outcome of the dependency file at a capture position, before the checks, to test them.
+template<class ExecutionPolicy>
+bool tbver_dtz_material(std::string const& dir, Material c, ExecutionPolicy const& policy)
+{
+        if (!stored(c)) { std::cerr << probe_name(c) << " is the mirror of a stored material" << std::endl; return false; }
+        auto const t0 = std::chrono::steady_clock::now();
+        g_dir = dir;
+        MatIndex const& mi = mat_index(c);
+        std::uint64_t const size = mi.size;
+        int const ns = sides(c);
+        open_inputs(dir, c);
+        std::string why;
+        if (!open_dep_file(dir, c, &why) || !open_depth_files(dir, c, &why)) { std::cerr << why << std::endl; return false; }
+        if (!sound_inputs(c, policy)) return false;
+        g_current = c;
+        g_frozen = true;
+        ByteSink sink(c, mi);
+        g_sink = &sink;
+        g_inputs.open(c);
+        auto const& dtz = g_files.find({ c, 0 })->second.side;
+        std::vector<int> has, lacks;
+        for (int s = 0; s < ns; ++s) (dtz[std::size_t(s)] ? has : lacks).push_back(s);
+        char const* const fault = std::getenv("EGDB_TBVER_FAULT");
+        bool const at_capture = std::getenv("EGDB_TBVER_FAULT_CAPTURE") && *std::getenv("EGDB_TBVER_FAULT_CAPTURE") == '1';
+        auto const inject = [&](int s, FlatTable& d, std::vector<std::uint8_t>& dep) {
+                for (std::uint64_t k = 0; k < size; ++k) {
+                        std::uint64_t const i = (std::stoull(fault) + k) % size;
+                        Pos p;
+                        mi.pos(i, s, p);
+                        if (ludi_moves::has_capture(p) != at_capture || (!at_capture && d.at(i) == 0)) continue;
+                        if (at_capture) dep[i] = std::uint8_t((dep[i] + 1) % 5); else d.put(i, d.at(i) + 2);
+                        std::cerr << "tbver: EGDB_TBVER_FAULT: " << (at_capture ? "the dependency file's outcome" : "the depth") << " of slot " << i << " of side " << s << " changed" << std::endl;
+                        return;
+                }
+        };
+        // (1) and (2), a side to move
+        Tally files, against_moves;                             // depths: of the .dtz; outcomes: of the .wdlk; skipped: outcomes of the dependency file
+        auto const side = [&](int s, bool stored_depths) {
+                FlatTable d;
+                std::vector<std::uint8_t> w, dep;
+                if ((stored_depths && !decode_depths(c, s, d, policy, &why)) || !decode_bytes(probe_table(c, 1, s), size, w, policy, &why) ||
+                    !decode_bytes(*g_dep_files.at(c).side[std::size_t(s)], size, dep, policy, &why)) { std::cerr << probe_name(c) << ": " << why << std::endl; return false; }
+                if (fault && s == has.front()) inject(s, d, dep);
+                files = files + reduce_blocks<Tally>(policy, size, [&](std::uint64_t a, std::uint64_t b) {
+                        Tally t;
+                        for (std::uint64_t i = a; i < b; ++i) {
+                                Pos p;
+                                mi.pos(i, s, p);
+                                bool const capture = ludi_moves::has_capture(p);
+                                std::uint16_t const v = stored_depths && !capture ? from_depth(d.at(i)) : value_from_successors(p);
+                                sink.put_slot(s, i, v);
+                                Outcome const o = wdl_of(v);
+                                if (outcome_of_code(dep[i]) != o && t.skipped++ < 3) std::cerr << "D " << fen_of(p) << " dep " << int(dep[i]) << ' ' << show_value(v) << std::endl;
+                                if (!capture && outcome_of_code(w[i]) != o && t.outcomes++ < 3) std::cerr << "W " << fen_of(p) << " ." << file_kind(WDL) << ' ' << int(w[i]) << ' ' << show_value(v) << std::endl;
+                                ++t.compared;
+                        }
+                        return t;
+                });
+                return true;
+        };
+        if (!std::ranges::all_of(has, [&](int s) { return side(s, true); }) || !std::ranges::all_of(lacks, [&](int s) { return side(s, false); })) return false;
+        // (3)
+        for (int const s : has)
+                against_moves = against_moves + reduce_blocks<Tally>(policy, size, [&](std::uint64_t a, std::uint64_t b) {
+                        Tally t;
+                        for (std::uint64_t i = a; i < b; ++i) {
+                                Pos p;
+                                mi.pos(i, s, p);
+                                if (ludi_moves::has_capture(p)) continue;
+                                std::uint16_t const v = sink.at(s, i), sv = value_from_successors(p);
+                                if (v != sv && t.depths++ < 3) std::cerr << "S " << fen_of(p) << " ." << file_kind(DEPTH) << ' ' << show_value(v) << " from its moves " << show_value(sv) << std::endl;
+                                ++t.compared;
+                        }
+                        return t;
+                });
+        g_frozen = false;
+        g_sink = nullptr;
+        bool const ok = against_moves.depths == 0 && files.outcomes == 0 && files.skipped == 0 && !sink.beyond();
+        std::cout << "tbver " << probe_name(c) << ' ' << metric_name() << " (dependency files): " << thousands(files.compared) << " positions; " << thousands(against_moves.compared) << " depths of the ." << file_kind(DEPTH)
+                  << " checked against their moves, " << against_moves.depths << " differ; outcomes that differ: " << files.outcomes << " of the ." << file_kind(WDL) << ", " << files.skipped << " of the dependency file; "
+                  << duration(seconds_since(t0)) << ", peak RSS " << peak_rss_mb() << " MB" << (ok ? ", ok" : ", DIFFERENCES") << std::endl;
         return ok;
 }
 
@@ -3976,7 +4081,8 @@ int main(int argc, char* argv[])
                 bool const par = a.size() == 6 && (a[5] == "par" || a[5].starts_with("threads="));
                 std::optional<ThreadLimit> limit;
                 if (a.size() == 6 && a[5].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[5].substr(8))); limit.emplace(g_threads); }
-                bool const ok = g_dep ? (par ? tbver_dep_material(a[0], c, std::execution::par) : tbver_dep_material(a[0], c, std::execution::seq))
+                bool const ok = g_dep && g_metric == Metric::dtz ? (par ? tbver_dtz_material(a[0], c, std::execution::par) : tbver_dtz_material(a[0], c, std::execution::seq))
+                              : g_dep ? (par ? tbver_dep_material(a[0], c, std::execution::par) : tbver_dep_material(a[0], c, std::execution::seq))
                                        : (par ? tbver_material(a[0], c, std::execution::par) : tbver_material(a[0], c, std::execution::seq));
                 return ok ? 0 : 1;
         }

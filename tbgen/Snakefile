@@ -93,7 +93,8 @@ PIECES = str(config.get('pieces', 6))
 SIDES = sorted(map(int, PIECES.split('v')), reverse=True) if 'v' in PIECES else None
 N = sum(SIDES) if SIDES else int(PIECES)
 # metric=dtm (default), or dtz: the distance to a capture or a man move, under the variant's K-move rule. A dtz store has its
-# own names (dtz/<name>.dtz, wdlk/<name>.wdlk, depk/<name>.depk, log/gen-dtz, log/ver-dtz), so both can be in one directory
+# own names (dtz/<name>.dtz, wdlk/<name>.wdlk, depk/<name>.depk, log/gen-dtz, log/ver-dtz), so both can be in one directory. Its
+# dependency files hold the outcomes only: a move out of a material ends the count
 METRIC = str(config.get('metric', 'dtm'))
 if METRIC not in ('dtm', 'dtz'):
     raise ValueError(f'metric={METRIC}: dtm or dtz (dtc has no probe files yet)')

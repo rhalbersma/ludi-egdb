@@ -152,7 +152,9 @@ counted from 0:
 
 The files are `dtz/<name>.dtz`, `wdlk/<name>.wdlk` and the dependency file `depk/<name>.depk`, and the logs are in `log/gen-dtz` and
 `log/ver-dtz`, so a dtm and a dtz store can share a directory. The `.dtz` holds the plies, and of a cursed win or a blessed loss
-those beyond 2K + 1; otherwise it is made as the `.dtm`. The tag has K (`checkers 6x6 dtz40`), and a file of another K is refused.
+those beyond 2K + 1; otherwise it is made as the `.dtm`. The `.depk` holds only the outcome of every position, the capture positions too:
+every move out of a material ends the count, so a dtzK build needs of the others their wdlK, and no depths. Its ver takes the depths
+from the `.dtz`: it checks them against their moves, and the outcomes of all three files against them. The tag has K (`checkers 6x6 dtz40`), and a file of another K is refused.
 The commands that take a store (`probe`, `check`, `serve`, `stats`, `dep`, `drop`, `reencode`, and the programs tbver and tbprobe)
 take `dtz` as their last argument.
 
