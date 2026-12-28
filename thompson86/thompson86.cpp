@@ -75,6 +75,7 @@
 // metric: dtm, dtc, dtz; style: 86, 96
 
 #include "../src/old_moves.hpp"
+#define EGDB_ONE_ORDER                  // both tables in one order, unlike tbgen's
 #include "../src/materials_6x6.hpp"
 #include "../src/old_group_moves.hpp"
 

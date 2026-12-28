@@ -159,14 +159,17 @@ constexpr bitboard DOM_BM = FULL - PROMO_BLACK;    // squares a black man may st
 // squares, the black kings over what is left. Every index is a legal placement and every legal placement has one, as
 // in egdb_6x6.
 
-// Dual indexing (Lincke), EGDB_DUAL_INDEX: one side to move's positions numbered in the colour-swapped order (black men,
-// then white men over what they leave; black kings, then white kings; the men stay outermost). A move changes only the
-// mover's pieces, so with the Black-to-move positions swapped (1) the successors of a move lie close together (the loss
-// checks), with the White-to-move positions swapped (2) the predecessors of an unmove do (the unmoves); 0: both sides in
-// the material's order. The order holds everywhere a position meets its slot: the cells, the sinks, the build and probe
-// files, so the files stay congruent with the cells and are written as one stream. A format choice: one setting per store
-int const g_dual_index = std::getenv("EGDB_DUAL_INDEX") ? std::atoi(std::getenv("EGDB_DUAL_INDEX")) : 0;
-inline bool dual_side(int stm) { return g_dual_index != 0 && stm == 2 - g_dual_index; }
+// Dual indexing (Lincke): the side to move comes last, of the men and of the kings. A table with Black to move has the
+// white men, the black men over what they leave, the white kings, the black kings; one with White to move, the dual side, has
+// the colours swapped. The kings of the side to move change fastest: its outcome hangs on them least, so runs of one value
+// are longer; and as a move changes only the mover's pieces, the predecessors of an unmove lie close together. The order holds
+// everywhere a position meets its slot: the cells, the sinks, the intermediate and the final files. (The 1986 style,
+// thompson86, has both tables in the order of Black to move: EGDB_ONE_ORDER)
+#ifdef EGDB_ONE_ORDER
+constexpr bool dual_side(int) { return false; }
+#else
+constexpr bool dual_side(int stm) { return stm == 0; }
+#endif
 // The index's two parts also number the positions of the groups: the men index of
 // a configuration of the men (white men, then black men over what the white men leave) and the king index within it
 // (white kings over the free squares, black kings over what is left). Every configuration of a material leaves the same
@@ -301,6 +304,22 @@ struct MatIndex {
                 else for_each_position(lo, hi, stm, std::identity(), f);
         }
 
+        // the same in the dual order: Black's kings are placed once per nkd2 placements of White's
+        template<class F>
+        void for_each_dual_position(std::uint64_t lo, std::uint64_t hi, int stm, F const& f) const
+        {
+                Pos p;
+                for (std::uint64_t i = lo; i < hi;) {
+                        std::uint64_t const first = i - i % kings() % nkd2, last = std::min(hi, first + nkd2);
+                        place_dual(first / kings(), first % kings(), stm, p);
+                        bitboard const left = FULL - p.m[0] - p.m[1] - p.k[1];
+                        for (; i < last; ++i) {
+                                p.k[0] = unrank_in(i - first, c.wk, left);
+                                f(i, std::as_const(p));
+                        }
+                }
+        }
+
         // the position of configuration mi (a men index) and king placement ki
         void place(std::uint64_t mi, std::uint64_t ki, int stm, Pos& p) const
         {
@@ -322,39 +341,6 @@ struct MatIndex {
         {
                 if (dual_side(stm)) place_dual(i / kings(), i % kings(), stm, p);
                 else place(i / kings(), i % kings(), stm, p);
-        }
-
-        // The order of the final files: the men, then the kings, the side to move last of each. So White to move has the dual
-        // order and Black to move the other one, whatever the order of the slots. The kings of the side to move, which change
-        // fastest, are what its outcome hangs on least: longer runs of one value
-        static bool file_dual(int stm) { return stm == 0; }
-        static bool slots_as_in_file(int stm) { return dual_side(stm) == file_dual(stm); }
-        std::uint64_t file_index(Pos const& p) const
-        {
-                if (file_dual(p.stm)) return men_index_dual(p.m[0], p.m[1]) * kings() + king_index_dual(FULL - p.m[0] - p.m[1], p.k[0], p.k[1]);
-                return men_index(p.m[0], p.m[1]) * kings() + king_index(p);
-        }
-        // f(i, p) for the positions p of the file indices i in [lo, hi), in order, with side stm to move
-        template<class F>
-        void for_each_file_position(std::uint64_t lo, std::uint64_t hi, int stm, F const& f) const
-        {
-                if (file_dual(stm)) for_each_dual_position(lo, hi, stm, f);
-                else for_each_position(lo, hi, stm, std::identity(), f);
-        }
-        // the same in the dual order
-        template<class F>
-        void for_each_dual_position(std::uint64_t lo, std::uint64_t hi, int stm, F const& f) const
-        {
-                Pos p;
-                for (std::uint64_t i = lo; i < hi;) {           // Black's kings are placed once per nkd2 placements of White's
-                        std::uint64_t const first = i - i % kings() % nkd2, last = std::min(hi, first + nkd2);
-                        place_dual(first / kings(), first % kings(), stm, p);
-                        bitboard const left = FULL - p.m[0] - p.m[1] - p.k[1];
-                        for (; i < last; ++i) {
-                                p.k[0] = unrank_in(i - first, c.wk, left);
-                                f(i, std::as_const(p));
-                        }
-                }
         }
 };
 
@@ -495,12 +481,9 @@ struct Group {
         void release() { if (!all) std::vector<std::uint64_t>().swap(men); }
         std::uint64_t configurations() const { return count; }
 
-        // dual indexing (EGDB_DUAL_INDEX, whole-material groups; Lincke's dual indexing): one side to move's positions in
-        // the colour-swapped order. A move changes only the mover's pieces, so with the Black-to-move positions swapped
-        // (1) the successors of a White move lie close together among them, and those of a Black move among the
-        // White-to-move positions: the loss checks; with the White-to-move positions swapped (2) the same holds for the
-        // predecessors of an unmove: the unmoves. Only the group's own numbering changes: the sinks and the files keep
-        // the material's index
+        // dual indexing (dual_side), of a whole material: the local index is the slot. The finer groups, lists of configurations
+        // in the men index's order, a build order, number both sides to move in the one order; the sinks turn their local
+        // indices into slots by the positions
         bool dual(int stm) const { return all && dual_side(stm); }
 
         std::uint64_t index(Pos const& p) const
@@ -528,7 +511,7 @@ struct Group {
         }
 
         // f(q, slot, n) for the runs of n consecutive slots of the material that hold the local indices q, q + 1, ... of
-        // [lo, hi) (not for the dual order)
+        // [lo, hi) (of a list of configurations: not for a dual side)
         template<class F>
         void for_each_run(std::uint64_t lo, std::uint64_t hi, F const& f) const
         {

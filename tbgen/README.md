@@ -83,8 +83,8 @@ per side to move (one for a material that is its own colour mirror).
 | `.wdl` | the outcome (0 draw, 1 loss, 2 win) |
 
 Within a sub-table the men come before the kings, and the pieces of the side to move last of each: White to move has
-black men, white men, black kings, white kings, the last changing fastest, and Black to move the colours swapped. The full
-file has the order of Black to move for both.
+black men, white men, black kings, white kings, the last changing fastest, and Black to move the colours swapped. The
+solver's tables and the full files have the same order.
 
 The positions where the side to move has a capture are left out (don't-cares, filled with the more common of the values next to them, so
 that runs extend), and in the `.dtm` the draws and the sub-table of one side to move. The lookup: a position whose side
