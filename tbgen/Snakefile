@@ -104,7 +104,7 @@ GRANULARITY = config.get('granularity', 'auto')  # auto: per material the coarse
 import subprocess
 THREADS = int(config.get('threads', 4))
 PAR_MIN = config.get('par_min')                # materials with at least this many positions build with policy=par on all cores
-STATS = 'stats' if str(config.get('stats', 1)) not in ('0', 'false', 'False') else ''   # stats=0: no .stats files
+STATS = 'stats' if str(config.get('stats', 1)) not in ('0', 'false', 'False') else 'nostats'   # stats=0: no .stats files
 
 
 # the board the engine was built for (default 6x6; see src/egdb_6x6.cpp) and its colour mirror (rotation, reflection or

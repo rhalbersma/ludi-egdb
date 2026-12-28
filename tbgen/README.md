@@ -70,7 +70,7 @@ A store is `<data>/<rules>/<board>` (e.g. `data/international/6x6`), flat:
 | `dtm/<name>.dtm` | the dtm of each side to move: the result |
 | `wdl/<name>.wdl` | the outcome of each side to move, from the same values |
 | `dep/<name>.dep` | intermediate: the depth index of every position of both sides to move, the capture positions and the draws (0) too, one table per side in the format of the probe files; removed once every job that reads it is done |
-| `log/gen/<name>.log` | the gen job's log, and its `<name>.stats` (by default; `stats=0`: none; for a store built without them, `<toolchain>-tbgen stats <dir> wp bp wm bm` writes the same file from the probe files): positions per number of plies, and the longest win and loss with a position. A line per pass: pass 0 per side to move (the exits), then a sweep per ply with the depths it decides (`4/5`: the side to move's losses in 4 plies, the other side's wins in 5), `N/A` for the last ones, which only close the solve; the `done` line with the number of passes and the deepest value; a line per sub-table written (dependency file, `.dtm`, `.wdl`, each White then Black to move; its bytes, bits per position and positions per byte, the capture positions counted) and one for the files |
+| `log/gen/<name>.log` | the gen job's log, and its `<name>.stats` (by default; the build option `nostats`, Snakemake's `stats=0`: none; for a store built without them, `<toolchain>-tbgen stats <dir> wp bp wm bm` writes the same file from the probe files): positions per number of plies, and the longest win and loss with a position. A line per pass: pass 0 per side to move (the exits), then a sweep per ply with the depths it decides (`4/5`: the side to move's losses in 4 plies, the other side's wins in 5), only the sweeps that have work; the `done` line with the number of passes and the deepest value; a line per sub-table written (dependency file, `.dtm`, `.wdl`, each White then Black to move; its bytes, bits per position and positions per byte, the capture positions counted) and one for the files |
 | `log/ver/<name>.log`, `<name>.ok` | the ver job's log, and its marker once the probe files passed |
 
 A material is named `<np>-<wp>-<bp>-<wm>-<bm>` (pieces, white pieces, black pieces, white men, black men, two digits
@@ -139,8 +139,7 @@ These are **full results** (win, draw and loss), where `thompson86` stores **hal
 `isL`).
 
 The value for the side to move, in the build: 0 a draw, 2n a win in n plies, 2n + 1 a loss in n plies (n = 0: no
-move), 16 bits; in memory one byte per position and side, the `.dtm` value (escape tokens beyond a byte's direct
-range). Exact plies in every metric. The three metrics are those of `thompson86`:
+move), 16 bits; in memory one signed byte per position and side (`src/value_window.hpp`). Exact plies in every metric. The three metrics are those of `thompson86`:
 
 | metric | the count ends at |
 |---|---|
@@ -187,7 +186,27 @@ tbgen build <dir> wp bp wm bm dtm [bits=8|4] [primary=depth|wdl] [material|tempi
 tbver <dir> wp bp wm bm [seq|par|threads=N]
 ```
 
-One loop (`solve_group_engine`, synthesis 7.9) builds every target: rtbgen's sweeps with rtbgenp's codes, a sliding
+`solve_group_signed` builds `dtm`, over one signed byte per position, 0 unknown, positive a win and negative a loss, the
+faster the further from 0, so that a step back turns a loss into a win by its sign:
+
+| byte | meaning |
+|---|---|
+| `-128` | a certain draw: every move leaves the group |
+| `-127 .. -3` | a loss, 125 depths |
+| `-2` | a loss deeper than the window, its depth in a waiting list |
+| `-1` | perhaps lost, checked in the next sweep |
+| `0` | unknown; a draw at the end |
+| `+1` | at least a draw |
+| `+2` | a win deeper than the window, its depth in a waiting list |
+| `+3 .. +127` | a win, 125 depths |
+
+A window holds 250 plies and moves on by 246. The finished depths then go to a scratch file and become `+-127`, and the
+waiting list of the new window (from pass 0, or from a sweep that found a loss behind a slow promotion) takes its place in the
+table; the final values are read from the bytes and the scratch file, block by block. The positions are counted by depth as
+they are found: the counts choose the next sweep and the next window, are written as the `.stats` file, and must equal what the
+dependency file holds.
+
+`engine=generic` takes the loop before it (`solve_group_engine`, synthesis 7.9): rtbgen's sweeps with rtbgenp's codes, a sliding
 window with reductions, a direction (forward or retrograde) chosen per sweep, over cells of 8, 4 or 3 bits.
 * `dtm`: 8 bits (dtz and dtc, which the engine also builds, and the wdl target wait for probe files of their own;
   `build` refuses them for now).
