@@ -79,10 +79,10 @@ per side to move (one for a material that is its own colour mirror).
 
 | file | value per position |
 |---|---|
-| `.dtm` | 1 + the plies (a draw: any value, the `.wdl` says so). A win always takes an odd number of plies and a loss an even number, so the value carries its class |
+| `.dtm` | half the plies, rounded down (a draw: any value, the `.wdl` says so). A win always takes an odd number of plies and a loss an even number, so the outcome in the `.wdl`, which is read first, gives the other half |
 | `.wdl` | the outcome (0 draw, 1 loss, 2 win) |
 
-The positions where the side to move has a capture are left out (don't-cares, filled with the value before them, so
+The positions where the side to move has a capture are left out (don't-cares, filled with the more common of the values next to them, so
 that runs extend), and in the `.dtm` the draws and the sub-table of one side to move. The lookup: a position whose side
 to move has a capture is the best of its captures, into smaller materials, recursively; any other is a read of the
 `.wdl`, and if it is not a draw one of the `.dtm`; a position of the side the `.dtm` lacks is found from its moves, which
@@ -98,7 +98,7 @@ sub-tables of 154 million positions): 22 s on 10 threads, 49.5 s on one, against
 the largest material, `12-06-06-02-03` (2.0 billion positions a side), 2 min 43 s and 11.6 GB.
 
 Integrity: a CRC32C of the front part (directory, grammar, index) and of every page, checked as a page is decoded;
-the 32 spare bytes of the header hold the tag `<rules> <board> <metric>` (e.g. `international 6x6 dtm`), and every
+the 32 spare bytes of the header hold the tag `<rules> <board> <metric>` (e.g. `international 6x6 wdl`; the metric of a `.dtm` is `dt2`, for `dtm` were the files with the whole depth), and every
 reader refuses a file with another tag; after the last page (written whole) come 8 bytes, the XXH64 (seed 0,
 Boost.Hash2, computed page by page) of every byte before them, the same as `xxhsum -H64` of the file without its last
 8 bytes.

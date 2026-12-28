@@ -24,7 +24,7 @@
 // Materials. Two-sided: both sides to move, wins and losses, so only one of each pair of a material and its colour
 // mirror is built (the same 82 materials up to 6 pieces as strongly_solving_6x6/materials); a position in the other
 // one is looked up as its mirror image. A build keeps the material in memory and writes its two probe files at the end
-// (layout A, see "the probe files" below): <dir>/dtm/<name>.dtm, the depth index of every position whose side to move
+// (layout A, see "the probe files" below): <dir>/dtm/<name>.dtm, half the plies of every position whose side to move
 // has no capture, and <dir>/wdl/<name>.wdl, its outcome. Nothing else is written. The materials a move leads into are
 // read from their .dtm files (pass 0 and the exits; a capture position there is the best of its captures). Only dtm
 // is built for now: dtc and dtz (whose exits need only the outcome, from the .wdl files) have no probe files yet.
@@ -84,6 +84,7 @@
 #include "../src/board.hpp"
 #include "../src/crc32c.hpp"
 #include "../src/durable_file.hpp"
+#include "../src/huge_pages.hpp"
 #define ZSTD_STATIC_LINKING_ONLY
 #include <array>
 #include <ranges>
@@ -117,6 +118,7 @@ inline bool stdout_is_terminal() { return ::isatty(STDOUT_FILENO) != 0; }
 #include "../syzygy_layouts/tables.hpp"
 #include "../syzygy_layouts/package.hpp"
 #include <boost/hash2/xxhash.hpp>
+#include <map>
 #include <optional>
 #include <set>
 #if __has_include(<oneapi/tbb/global_control.h>)
@@ -305,6 +307,11 @@ std::uint16_t from_depth(Metric mt, int d, std::uint8_t r)    // r: the wdl of t
         return r == WDL_WIN ? win(d) : loss(d);
 }
 
+// The code of a win or a loss in a .dtm file: half its plies, rounded down. Wins and losses share the codes, as the .wdl,
+// read first, tells them apart: the parity of the plies is that of the outcome
+int half_code(int d) { return (d - 1) >> 1; }
+constexpr int depth_of_half(int h, std::uint8_t w) { return 1 + 2 * h + (w == WDL_WIN ? WIN_PARITY : 1 - WIN_PARITY); }
+
 // The 8-bit sink: the material's values as depth indices, a byte per slot and side to move (the White-to-move side only
 // for a one-sided material), held in anonymous memory for the whole build (zero pages until touched); a depth beyond the
 // direct range is an escape token and an extra byte, the extra byte in a second plane of the same shape (its pages
@@ -345,7 +352,7 @@ public:
         ByteSink(Material c, MatIndex const& mi) : mi_(mi), size_(mi.size), one_(one_sided(c))
         {
                 for (int side = 0; side < (one_ ? 1 : 2); ++side) {
-                        map_[side] = plane(mem_[side], size_, {});
+                        map_[side] = plane(mem_[side], size_, { .pages = PageHint::huge });   // marked at random
                         extra_[side] = plane(extra_mem_[side], size_, { .noreserve = true });     // rarely touched: no swap reserved for it
                 }
         }
@@ -693,7 +700,7 @@ struct Codec {
 struct Bytes {
         static constexpr int bits = 8;
         std::uint64_t P;
-        std::vector<std::uint8_t> t;
+        std::vector<std::uint8_t, HugePages<std::uint8_t>> t;
         std::array<std::uint8_t*, 2> lent{};
         Bytes(std::uint64_t p, std::uint8_t init, int tables = 2) : P(p), t(std::uint64_t(tables) * p, init) {}
         Bytes(std::uint64_t p, std::uint8_t init, std::array<std::uint8_t*, 2> planes, int tables) : P(p), lent(planes)
@@ -765,7 +772,7 @@ struct BitsView {
 struct Nibbles {
         static constexpr int bits = 4;
         std::uint64_t P, Pb;
-        std::vector<std::uint8_t> t;
+        std::vector<std::uint8_t, HugePages<std::uint8_t>> t;
         Nibbles(std::uint64_t p, std::uint8_t init, int = 2) : P(p), Pb((p + 1) / 2), t(2 * ((p + 1) / 2) + 8, std::uint8_t(init * 0x11)) {}
         std::size_t bytes() const { return t.size(); }
         using View = BitsView<Nibbles>;
@@ -826,7 +833,7 @@ struct Nibbles {
 struct Bits3 {
         static constexpr int bits = 3;
         std::uint64_t P, Pw;
-        std::vector<std::uint64_t> t;
+        std::vector<std::uint64_t, HugePages<std::uint64_t>> t;
         static constexpr std::uint64_t ones = 0x1249249249249249ull, low2 = 3 * ones, high = 4 * ones;
         Bits3(std::uint64_t p, std::uint8_t init, int = 2) : P(p), Pw((p + 20) / 21), t(2 * ((p + 20) / 21) + 1, ones * init) {}
         std::size_t bytes() const { return 8 * t.size(); }
@@ -1892,7 +1899,8 @@ std::string rules_name()
         if (OBJECTIVE == Objective::standard) return std::string(base_rules());
         return std::string(base_rules() == "international" ? "intl" : base_rules()) + "-" + objective_name();
 }
-std::string probe_tag(std::string const& kind) { return rules_name() + " " + board_name() + " " + kind; }
+// (dt2: the .dtm holds half codes; the files tagged dtm held depth indices)
+std::string probe_tag(std::string const& kind) { return rules_name() + " " + board_name() + " " + (kind == "dtm" ? "dt2" : kind); }
 
 // XXH64, seed 0, of n bytes, fed a page at a time
 std::uint64_t xxh64_pages(std::uint8_t const* p, std::size_t n)
@@ -2070,24 +2078,23 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
                 for (std::size_t d = 0; d < DEPTHS; ++d) a[d] = wdl_of(from_depth(Metric::dtm, int(d), 0));
                 return a;
         }();
-        // the depth indices that occur, a bit each, the capture positions left out and the draws
+        // the stored positions per depth index, the capture positions left out
         struct Held {
-                std::array<std::uint64_t, 64> depths{};
-                std::uint64_t left = 0, draws = 0;
+                std::array<std::uint64_t, DEPTHS> depths{};
+                std::uint64_t left = 0;
                 Held operator+(Held const& o) const
                 {
-                        Held sum{ .left = left + o.left, .draws = draws + o.draws };
-                        std::ranges::transform(depths, o.depths, sum.depths.begin(), std::bit_or<>{});
+                        Held sum{ .left = left + o.left };
+                        std::ranges::transform(depths, o.depths, sum.depths.begin(), std::plus<>{});
                         return sum;
                 }
-                bool has(std::size_t d) const { return depths[d >> 6] >> (d & 63) & 1; }
         };
         std::array<Held, 2> held;
-        // the depth index a block's leading don't-cares repeat, of the .dtm (its draws are don't-cares too) and of the
-        // .wdl: that of the last stored slot before the block (before the first stored slot: that slot's)
+        // the depth index of the last stored slot before a block and of the first one after it, of the .dtm (its draws are
+        // don't-cares too) and of the .wdl; without one on that side, that of the nearest on the other
         constexpr std::uint16_t none = 0xffff;
         std::uint64_t const n_blocks = (size + block_size - 1) / block_size;
-        std::array<std::array<std::vector<std::uint16_t>, 2>, 2> carry;
+        std::array<std::array<std::vector<std::uint16_t>, 2>, 2> before, after;
         for (int s = 0; s < ns; ++s) {
                 if (!captures) dc[std::size_t(s)].assign((size + 63) / 64, 0);
                 std::array<std::vector<std::uint16_t>, 2> head, tail;   // the first and the last stored depth index of a block
@@ -2100,8 +2107,7 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
                         auto const stored_slot = [&](std::uint64_t i) {
                                 std::size_t const d = block[i - a];
                                 if (d >= DEPTHS) { std::cerr << probe_name(c) << ": a depth beyond 12 bits" << std::endl; std::exit(1); }
-                                block_held.depths[d >> 6] |= std::uint64_t(1) << (d & 63);
-                                block_held.draws += d == 0;
+                                ++block_held.depths[d];
                                 for (int k = d == 0; k < 2; ++k) {
                                         if (h[std::size_t(k)] == none) h[std::size_t(k)] = std::uint16_t(d);
                                         t[std::size_t(k)] = std::uint16_t(d);
@@ -2116,42 +2122,63 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
                         return block_held;
                 });
                 for (std::size_t k : { 0, 1 }) {
-                        auto const stored_head = std::ranges::find_if(head[k], [](std::uint16_t d) { return d != none; });
-                        std::uint16_t const start = stored_head == head[k].end() ? std::uint16_t(0) : *stored_head;
-                        carry[std::size_t(s)][k].resize(n_blocks);
-                        std::exclusive_scan(tail[k].begin(), tail[k].end(), carry[std::size_t(s)][k].begin(), start,
-                                            [](std::uint16_t before, std::uint16_t d) { return d == none ? before : d; });
+                        auto const stored = [](std::uint16_t d) { return d != none; };
+                        auto const first = std::ranges::find_if(head[k], stored);
+                        auto const last = std::ranges::find_last_if(tail[k], stored);
+                        auto& b = before[std::size_t(s)][k];
+                        auto& a = after[std::size_t(s)][k];
+                        b.resize(n_blocks);
+                        a.resize(n_blocks);
+                        auto const nearest = [](std::uint16_t so_far, std::uint16_t d) { return d == none ? so_far : d; };
+                        std::exclusive_scan(tail[k].begin(), tail[k].end(), b.begin(), first == head[k].end() ? std::uint16_t(0) : *first, nearest);
+                        std::exclusive_scan(head[k].rbegin(), head[k].rend(), a.rbegin(), last.empty() ? std::uint16_t(0) : last.front(), nearest);
                 }
         }
-        Held const all = held[0] + held[1];
-        if (!captures) out.left_out = all.left;
-        std::uint64_t seen_w = 0;                               // the outcomes that occur, a bit each
-        for (std::size_t d = 0; d < DEPTHS; ++d) if (all.has(d)) seen_w |= std::uint64_t(1) << outcome[d];
-        // the terminals: the values that occur, in increasing order
-        std::vector<std::uint16_t> dval, wval;
-        std::array<std::uint8_t, DEPTHS> dterm{}, wterm{};      // per depth index: its terminal in the .dtm, in the .wdl
-        std::array<std::uint8_t, 4> wrank{};
-        for (std::uint8_t w = 0; w < 4; ++w) if (seen_w >> w & 1) { wrank[w] = std::uint8_t(wval.size()); wval.push_back(w); }
-        for (std::size_t d = 0; d < DEPTHS; ++d) {
-                if ((captures || d > 0) && all.has(d)) { dterm[d] = std::uint8_t(dval.size()); dval.push_back(std::uint16_t(d)); }
-                wterm[d] = wrank[outcome[d]];
-        }
-        if (dval.empty()) dval.push_back(0);                    // no win and no loss: a constant
-        // a source of the terminals of side s, term[d] that of depth index d, without the draws (k = 0) or with them (k = 1); a
-        // don't-care repeats the terminal of the last stored slot before it (before the first stored slot: that slot's)
-        auto const source = [&](int s, std::size_t k, std::array<std::uint8_t, DEPTHS> const& term) {
-                return [&, s, k](std::uint64_t lo, std::uint64_t hi, std::uint8_t* terminals) {
+        if (!captures) out.left_out = held[0].left + held[1].left;
+        // the terminals of a side: the values that occur, the most common first (of the full file the depth indices, of the .dtm their
+        // halves, of the .wdl the outcomes), and per depth index its terminal
+        struct Terminals {
+                std::vector<std::uint16_t> value;
+                std::array<std::uint8_t, DEPTHS> of{};
+        };
+        auto const terminals = [&](std::size_t from, auto const& value_of) {
+                std::array<Terminals, 2> sides;
+                std::ranges::transform(held, sides.begin(), [&](Held const& h) {
+                        std::map<std::uint16_t, std::uint64_t> positions;
+                        for (std::size_t d = from; d < DEPTHS; ++d) if (h.depths[d] != 0) positions[value_of(int(d))] += h.depths[d];
+                        Terminals t;
+                        std::ranges::copy(positions | std::views::keys, std::back_inserter(t.value));
+                        std::ranges::stable_sort(t.value, std::ranges::greater{}, [&](std::uint16_t v) { return positions.at(v); });
+                        if (t.value.size() > 255) return t;     // pg_build refuses them
+                        for (std::size_t d = from; d < DEPTHS; ++d)
+                                if (h.depths[d] != 0) t.of[d] = std::uint8_t(std::ranges::find(t.value, value_of(int(d))) - t.value.begin());
+                        if (t.value.empty()) t.value.push_back(0);      // no win and no loss: a constant
+                        return t;
+                });
+                return sides;
+        };
+        auto const dtm = captures ? terminals(0, [](int d) { return std::uint16_t(d); }) : terminals(1, [](int d) { return std::uint16_t(half_code(d)); });
+        auto const wdl = terminals(0, [&](int d) { return std::uint16_t(outcome[std::size_t(d)]); });
+        // a source of the terminals of side s, without the draws (k = 0) or with them (k = 1); a don't-care gets the more
+        // common one, so the lesser terminal, of those of the stored slots next to it on either side
+        auto const source = [&](int s, std::size_t k, std::array<Terminals, 2> const& sides) {
+                return [&, s, k, &t = sides[std::size_t(s)]](std::uint64_t lo, std::uint64_t hi, std::uint8_t* out_) {
                         std::uint64_t const* const bits = dc[std::size_t(s)].data();
-                        std::uint64_t const block = lo / block_size;
-                        std::uint8_t prev = term[carry[std::size_t(s)][k][block]];
-                        for_each_chunk(depths, s, block * block_size, hi, [&](std::uint64_t at, std::span<std::uint16_t const> d) {
-                                for (std::size_t n = 0; n < d.size(); ++n) {
-                                        std::uint64_t const i = at + n;
-                                        bool const left_out = (!captures && bits[i >> 6] >> (i & 63) & 1) || (k == 0 && d[n] == 0);
-                                        prev = left_out ? prev : term[d[n]];
-                                        if (i >= lo) terminals[i - lo] = prev;
-                                }
-                        });
+                        std::array<std::uint16_t, block_size> d;
+                        std::array<std::uint8_t, block_size> left, right;
+                        for (std::uint64_t b = lo / block_size; b * block_size < hi; ++b) {
+                                std::uint64_t const at = b * block_size;
+                                std::size_t const n = std::size_t(std::min<std::uint64_t>(block_size, size - at));
+                                depths(s, at, std::span(d).first(n));
+                                auto const left_out = [&](std::size_t i) { return (!captures && bits[(at + i) >> 6] >> ((at + i) & 63) & 1) || (k == 0 && d[i] == 0); };
+                                std::uint8_t near = t.of[before[std::size_t(s)][k][b]];
+                                for (std::size_t i = 0; i < n; ++i) left[i] = near = left_out(i) ? near : t.of[d[i]];
+                                near = t.of[after[std::size_t(s)][k][b]];
+                                for (std::size_t i = n; i-- > 0;) right[i] = near = left_out(i) ? near : t.of[d[i]];
+                                std::size_t const first = std::size_t(std::max(lo, at) - at), last = std::size_t(std::min(hi, at + n) - at);
+                                std::transform(left.begin() + std::ptrdiff_t(first), left.begin() + std::ptrdiff_t(last), right.begin() + std::ptrdiff_t(first), out_ + (at + first - lo),
+                                               [](std::uint8_t x, std::uint8_t y) { return std::min(x, y); });
+                        }
                 };
         };
         std::vector<std::pair<int, int>> tables;                // (kind, side to move)
@@ -2162,9 +2189,9 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
         auto const build = [&](std::pair<int, int> const& t) {
                 auto const [k, s] = t;
                 Held const& h = held[std::size_t(s)];
-                if (k == 0) sub_table(c, k, s, source(s, 1, dterm), 0, dval, out);
-                else if (k == 1) sub_table(c, k, s, source(s, 0, dterm), h.left + h.draws, dval, out);
-                else sub_table(c, k, s, source(s, 1, wterm), h.left, wval, out);
+                if (k == 0) sub_table(c, k, s, source(s, 1, dtm), 0, dtm[std::size_t(s)].value, out);
+                else if (k == 1) sub_table(c, k, s, source(s, 0, dtm), h.left + h.depths[0], dtm[std::size_t(s)].value, out);
+                else sub_table(c, k, s, source(s, 1, wdl), h.left, wdl[std::size_t(s)].value, out);
         };
         if (out.together) std::for_each(policy, tables.begin(), tables.end(), build);
         else std::ranges::for_each(tables, build);
@@ -2389,7 +2416,7 @@ std::uint16_t value_of_outcome(Pos const& p0, std::uint8_t w)
         auto const it = g_files.find({ m, 0 });
         if (it == g_files.end()) { std::cerr << "not opened before the passes: " << probe_name(m) << " dtm" << std::endl; std::abort(); }
         sl::Table const* const T = it->second.side[std::size_t(p.stm)];
-        return T ? from_depth(Metric::dtm, T->fn(*T, mat_index(m).index(p)), 0) : value_from_moves(p0, w);
+        return T ? from_depth(Metric::dtm, depth_of_half(int(T->fn(*T, mat_index(m).index(p))), w), 0) : value_from_moves(p0, w);
 }
 
 // the value of a position of a finished material from its .dtm and .wdl files: the best of its captures if the side to
@@ -2442,14 +2469,15 @@ bool decode_bytes(sl::Table const& T, std::uint64_t size, std::vector<std::uint8
         return ok;
 }
 
-// whether a sub-table has a value beyond a byte (254: the memo of a flat table needs the last)
+// whether a sub-table of half codes has a depth beyond a byte (254: the memo of a flat table needs the last)
 bool beyond_byte(sl::Table const& T)
 {
-        if (T.is_const) return T.const_value > 254;
-        return std::ranges::any_of(T.g.val12, [](std::uint16_t v) { return v != 0xffff && v > 254; });
+        auto const beyond = [](int h) { return 2 * h + 2 > 254; };
+        if (T.is_const) return beyond(int(T.const_value));
+        return std::ranges::any_of(T.g.val12, [&](std::uint16_t v) { return v != 0xffff && beyond(v); });
 }
 
-// every value of a sub-table of depths: a byte each, or two if one is beyond a byte
+// every half code of a sub-table: a byte each, or two if one's depth is beyond a byte
 template<class ExecutionPolicy>
 bool decode_depth_table(sl::Table const& T, std::uint64_t size, FlatTable& F, ExecutionPolicy const& policy, std::string* why)
 {
@@ -2473,8 +2501,8 @@ bool decode_depths(Material m, int s, FlatTable& F, ExecutionPolicy const& polic
         if (!decode_bytes(*f.wdl[std::size_t(s)], size, w, policy, why)) return false;
         if (sl::Table const* const T = f.side[std::size_t(s)]) {
                 if (!decode_depth_table(*T, size, F, policy, why)) return false;
-                for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {        // the draws, which the .dtm leaves out
-                        for (std::uint64_t i = a; i < b; ++i) if (w[i] == WDL_DRAW) F.put(i, 0);
+                for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {        // the depth of a half code and an outcome
+                        for (std::uint64_t i = a; i < b; ++i) F.put(i, w[i] == WDL_DRAW ? 0 : depth_of_half(F.at(i), w[i]));
                 });
                 return true;
         }
@@ -3080,6 +3108,7 @@ bool reencode(std::string const& dir, std::string const& out_dir, Material c, Ex
         auto const t0 = std::chrono::steady_clock::now();
         g_dir = dir;
         std::string why;
+        open_inputs(dir, c);                                    // a side that the .dtm lacks is found from its moves
         if (!open_depth_files(dir, c, &why)) { std::cerr << why << std::endl; return false; }
         int const ns = sides(c);
         std::array<FlatTable, 2> d;
