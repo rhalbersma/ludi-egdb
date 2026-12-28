@@ -191,6 +191,11 @@ their own. The builder reads it from the variant in Ludi-dctl (`draws.endgames`)
 
 On 10x10 with up to 4 pieces 329,314 of the 49,554,180 positions are cursed or blessed, the same ones in the three metrics.
 
+**Not in the databases yet:** a player with men and kings may move the same king at most 3 times in a row, until a capture or a move of another
+piece (article 17). The state of Ludi-dctl has that count, but the index here has not, so the values are those of the game
+without this rule. That matters: on 10x10 with 3 pieces 39,823 of the 819,580 positions, with nothing counted yet, are won or lost here and drawn
+under the rule. With the count, a player with n kings and at least a man has 1 + 3n states per position.
+
 **The pieces of a run.** `12` names every material of at most 12 pieces, `6v6` every material of at most 6 pieces
 against at most 6: `tbgen plan 6v6 dtm`, `pieces=6v6` for the Snakefile. A game that starts with 6 men a side never
 leaves 6v6: 378 materials and 63,836,439,921 positions, against 833 materials for `12`. `plan` lists the jobs with
