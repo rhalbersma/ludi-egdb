@@ -18,16 +18,17 @@
 // beyond, see g_esc). The metric decides which moves end the count (as in thompson86):
 //   dtm   none: the count runs to the end of the game
 //   dtc   captures and promotions (a conversion into another material)
-//   dtz   captures and man moves (the zeroing moves of the 25-move rule)
-// After a goal move only the outcome of the position it leads to counts (win in 1 ply, or loss in 1 ply).
+//   dtz   captures and man moves (the zeroing moves of the K-ply rule, see rule_plies)
+// After a goal move only the outcome of the position it leads to counts (win in 1 ply, or loss in 1 ply; dtz: in K + 1 if
+// the rule makes it a draw, see goal_value).
 //
 // Materials. Two-sided: both sides to move, wins and losses, so only one of each pair of a material and its colour
 // mirror is built (the same 82 materials up to 6 pieces as strongly_solving_6x6/materials); a position in the other
 // one is looked up as its mirror image. A build keeps the material in memory and writes its two probe files at the end
 // (layout A, see "the probe files" below): <dir>/dtm/<name>.dtm, half the plies of every position whose side to move
 // has no capture, and <dir>/wdl/<name>.wdl, its outcome. Nothing else is written. The materials a move leads into are
-// read from their .dtm files (pass 0 and the exits; a capture position there is the best of its captures). Only dtm
-// is built for now: dtc and dtz (whose exits need only the outcome, from the .wdl files) have no probe files yet.
+// read from their .dtm files (pass 0 and the exits; a capture position there is the best of its captures). A dtz
+// store has files of its own (see file_kind); dtc has no probe files yet.
 //
 // Groups. Captures and promotions (and in dtz man moves, which end the count) are looked up forward in pass 0, in
 // finished files: no uncaptures. A dtm or dtc material is one group, with king moves and man moves inside; a dtz
@@ -49,7 +50,7 @@
 //
 // build: g++-14 -std=c++23 -O2 -march=native -I<ludi-dctl>/include -I<ludi-geom>/include -I<ludi-tree>/include -I<xstd-bits>/include -I<xstd-ints>/include
 //        -I<xstd-misc>/include -DEGDB_WIDTH=6 -DEGDB_HEIGHT=6 tbgen/tbgen.cpp -lzstd -ltbb -o international-6x6-tbgen
-// usage: tbgen build <dir> wp bp wm bm dtm [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [auto|groups|bytes|array] [nostats] [material|tempi|configuration] [mem=MB]
+// usage: tbgen build <dir> wp bp wm bm dtm|dtz [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [auto|groups|bytes|array] [nostats] [material|tempi|configuration] [mem=MB]
 //                                                            gen of one material (the probe files of the materials its
 //                                                            moves lead into must exist): its .dtm and .wdl files; the
 //                                                            sink by the claim mem=MB (auto: the bytes if rung 0 fits,
@@ -193,8 +194,43 @@ constexpr int plies(std::uint16_t v) { return (v - 1) >> 1; }
 // the value of a position whose side to move has no move (no pieces included)
 constexpr std::uint16_t no_move_value() { return GIVEAWAY ? win(0) : loss(0); }
 
-enum : std::uint8_t { WDL_DRAW = 0, WDL_LOSS = 1, WDL_WIN = 2 };
-constexpr std::uint8_t wdl_of(std::uint16_t v) { return v == 0 ? WDL_DRAW : is_loss(v) ? WDL_LOSS : WDL_WIN; }
+// The K-ply rule (dtz only): a game is drawn after K plies by kings without a capture, unless the side to move has no moves
+// then. K is the variant's, or that of EGDB_MAX_REVERSIBLE (to test the rule on small boards); 0: no such rule. A win in
+// more than K plies, counted from a capture or a man move, is a draw under the rule, and so is a loss: a cursed win and a
+// blessed loss, as in Syzygy, with their exact plies all the same. A move that ends the count takes 1 ply, or K + 1 if it
+// leads to a cursed win or a blessed loss. With plies already counted, a win or a loss in n is real if they add up to K at most
+int const RULE_PLIES = [] {
+        char const* const e = std::getenv("EGDB_MAX_REVERSIBLE");
+        return e && *e ? std::max(0, std::atoi(e)) : GAME.draws.max_reversible_moves;
+}();
+int rule_plies() { return g_metric == Metric::dtz ? RULE_PLIES : 0; }
+bool is_late(int n) { int const k = rule_plies(); return k != 0 && n > k; }
+
+// The outcome of a position, plies counted from 0. For the other side it is the opposite
+using Outcome = std::int8_t;
+namespace outcome { inline constexpr Outcome lost = -2, blessed = -1, drawn = 0, cursed = 1, won = 2; }
+Outcome wdl_of(std::uint16_t v)
+{
+        if (v == 0) return outcome::drawn;
+        bool const late = is_late(plies(v));
+        return is_win(v) ? late ? outcome::cursed : outcome::won : late ? outcome::blessed : outcome::lost;
+}
+char const* outcome_name(Outcome w)
+{
+        static constexpr std::array names{ "loss", "blessed loss", "draw", "cursed win", "win" };
+        return names[std::size_t(w + 2)];
+}
+// in a file: 0 a draw, 1 a loss, 2 a win (dtm), else a loss, a blessed loss, a draw, a cursed win, a win from 0 to 4
+std::uint16_t outcome_code(Outcome w) { return std::uint16_t(g_metric == Metric::dtz ? w + 2 : w == outcome::drawn ? 0 : w == outcome::lost ? 1 : 2); }
+Outcome outcome_of_code(int code) { return Outcome(g_metric == Metric::dtz ? code - 2 : code == 0 ? outcome::drawn : code == 1 ? outcome::lost : outcome::won); }
+
+// the value of a move that ends the count (dtc, dtz), for the side making it, from the outcome it leads to
+std::uint16_t goal_value(Outcome next)
+{
+        if (next == outcome::drawn) return 0;
+        int const n = next == outcome::blessed || next == outcome::cursed ? rule_plies() + 1 : 1;
+        return next < 0 ? win(n) : loss(n);
+}
 
 // the better of two values for the side to move: the fastest win, else a draw, else the slowest loss
 std::uint16_t better(std::uint16_t a, std::uint16_t b)
@@ -218,7 +254,15 @@ bool stored(Material m) { return !HAS_MIRROR || !(std::tuple(m.bm, m.wm, m.bk, m
 //   log/ver/<name>.log, .ok      the ver job's log, and its marker once the probe files passed
 // Nothing else: a build keeps the material in memory and writes its two probe files at the end.
 std::string probe_name(Material m) { return std::format("{:02}-{:02}-{:02}-{:02}-{:02}", m.pieces(), m.wp(), m.bp(), m.wm, m.bm); }
-std::string probe_path(std::string const& dir, Material m, std::string const& kind) { return dir + "/" + kind + "/" + probe_name(m) + "." + kind; }
+// a dtz store has names of its own, so that both can be in one directory: dtz/<name>.dtz, wdlk/<name>.wdlk (the outcome under
+// the K-ply rule) and depk/<name>.depk, and its logs in log/gen-dtz and log/ver-dtz
+enum FileKind { DEP, DEPTH, WDL };
+char const* file_kind(int k)
+{
+        static constexpr std::array<std::array<char const*, 3>, 2> names{ { { "dep", "dtm", "wdl" }, { "depk", "dtz", "wdlk" } } };
+        return names[g_metric == Metric::dtz][std::size_t(k)];
+}
+std::string probe_path(std::string const& dir, Material m, int kind) { return dir + "/" + file_kind(kind) + "/" + probe_name(m) + "." + file_kind(kind); }
 
 // A material that is its own colour mirror (the same men and the same kings on both sides) holds every position twice:
 // with Black to move it is the mirror image with White to move. Such a material is one-sided: one table while it is
@@ -295,42 +339,50 @@ bool quiet_for_both(Pos p)
         return !captures && !ludi_moves::has_capture(p);
 }
 
-// The stored depth index d of a value, exact plies either way (the build works in plies: 2n win, 2n + 1 loss):
-//   dtm        1 + n for a win or a loss in n plies, 0 a draw. A dtm win always takes an odd number of plies and a loss an
-//              even number (giveaway: the other way round, WIN_PARITY), so d carries its class: a dtm build reads no wdl
-//              file (as the cells of cell8, synthesis 7.5).
-//   dtc, dtz   n for a win or a loss in n plies, 0 a draw; the sign from the wdl file of the same side to move (their wins
-//              and losses can take the same number of plies).
+// The depth index d of a value (the build works in plies: 2n + 2 a win, 2n + 1 a loss), 0 a draw:
+//   dtm        1 + n for a win or a loss in n plies. A dtm win always takes an odd number of plies and a loss an even number
+//              (giveaway: the other way round, WIN_PARITY), so d carries its class
+//   dtz        the value itself: wins and losses can take the same number of plies
 // d below E is one byte; above, an escape token and an extra byte (see g_esc).
-int to_depth(Metric mt, std::uint16_t v)
+int to_depth(std::uint16_t v)
 {
-        if (v == 0) return 0;
-        if (mt != Metric::dtm) return plies(v);
+        if (v == 0 || g_metric != Metric::dtm) return v;
         if ((plies(v) % 2 == WIN_PARITY) != is_win(v)) { std::cerr << "dtm: a win or a loss of the wrong parity of plies (the objective's)" << std::endl; std::exit(1); }
         return 1 + plies(v);
 }
 
-std::uint16_t from_depth(Metric mt, int d, std::uint8_t r)    // r: the wdl of the same position (dtc, dtz)
+std::uint16_t from_depth(int d)
 {
-        if (mt == Metric::dtm) return d == 0 ? std::uint16_t(0) : (d - 1) % 2 == WIN_PARITY ? win(d - 1) : loss(d - 1);
-        if (r == WDL_DRAW) return 0;
-        return r == WDL_WIN ? win(d) : loss(d);
+        if (d == 0 || g_metric != Metric::dtm) return std::uint16_t(d);
+        return (d - 1) % 2 == WIN_PARITY ? win(d - 1) : loss(d - 1);
 }
 
-// The code of a win or a loss in a .dtm file: half its plies, rounded down. Wins and losses share the codes, as the .wdl,
-// read first, tells them apart: the parity of the plies is that of the outcome
-int half_code(int d) { return (d - 1) >> 1; }
-constexpr int depth_of_half(int h, std::uint8_t w) { return 1 + 2 * h + (w == WDL_WIN ? WIN_PARITY : 1 - WIN_PARITY); }
+// The code of a win or a loss in a .dtm or .dtz file. Wins and losses share the codes, as the outcome, read first, tells them
+// apart. Of the dtm half the plies, rounded down: their parity is that of the outcome. Of the dtz the plies, or for a cursed
+// win and a blessed loss those beyond K + 1, the fewest they can have
+int depth_code(int d)
+{
+        if (g_metric == Metric::dtm) return (d - 1) >> 1;
+        int const n = plies(std::uint16_t(d));
+        return is_late(n) ? n - (rule_plies() + 1) : n;
+}
+int depth_of_code(int code, Outcome w)
+{
+        if (g_metric == Metric::dtm) return 1 + 2 * code + (w > 0 ? WIN_PARITY : 1 - WIN_PARITY);
+        int const n = w == outcome::cursed || w == outcome::blessed ? code + rule_plies() + 1 : code;
+        return w > 0 ? win(n) : loss(n);
+}
 
 // The scratch files of a build: in EGDB_SCRATCH, else in the store
 std::string scratch_dir() { char const* const e = std::getenv("EGDB_SCRATCH"); return e ? e : g_dir; }
 
 // What the engine of signed bytes knows of a solved group besides its cells
-using Counts = std::map<int, std::int64_t>;                     // positions per depth, in plies: wins and losses differ in parity
+using Counts = std::map<std::uint16_t, std::int64_t>;           // positions per value (win, loss), by their plies
+values::Ranks ranks_of_metric() { return { g_metric == Metric::dtm, WIN_PARITY }; }
 struct SolvedValues {
         using Windows = values::Windows<block_size>;
         values::Window window;
-        values::Ranks ranks{ WIN_PARITY };
+        values::Ranks ranks = ranks_of_metric();
         Windows windows;
         std::array<Counts, 2> counts;                           // per table
 
@@ -340,7 +392,8 @@ struct SolvedValues {
         void depths(int k, std::uint64_t n_blocks, values::Code const* cells, std::uint64_t lo, std::span<std::uint16_t> out) const
         {
                 // the last window's from the bytes; those of the windows before it from the scratch file
-                int const w = 1 + ranks.win_plies(window.first()), l = 1 + ranks.loss_plies(window.first());
+                // (the next rank is 2 depth indices up: 2 plies of the dtm, a ply of the dtz, whose indices tell wins from losses)
+                int const w = to_depth(win(ranks.win_plies(window.first()))), l = to_depth(loss(ranks.loss_plies(window.first())));
                 std::transform(std::execution::unseq, cells + lo, cells + lo + out.size(), out.begin(), [=](values::Code c) {
                         int const win = w + 2 * (values::fastest - c), loss = l + 2 * (values::fastest + c);
                         return std::uint16_t(values::is_win(c) ? win : values::is_loss(c) ? loss : 0);
@@ -354,7 +407,7 @@ struct SolvedValues {
                                         values::Window const then{ window.step, n };
                                         for (std::uint64_t q = at; q < to; ++q)
                                                 if (int const c = b[q - first]; c != 0)
-                                                        out[q - lo] = std::uint16_t(1 + (c > 0 ? ranks.win_plies(then.rank(c)) : ranks.loss_plies(then.rank(c))));
+                                                        out[q - lo] = std::uint16_t(to_depth(c > 0 ? win(ranks.win_plies(then.rank(c))) : loss(ranks.loss_plies(then.rank(c)))));
                                 });
                         at = to;
                 }
@@ -364,13 +417,13 @@ struct SolvedValues {
         {
                 a(window);
                 windows.state(a);
-                struct Count { int depth; std::int64_t n; };
+                struct Count { std::int64_t value, n; };
                 for (Counts& c : counts) {
                         std::vector<Count> v;
                         for (auto const& [d, n] : c) v.emplace_back(d, n);
                         a(v);
                         c.clear();
-                        for (Count const& x : v) c.emplace_hint(c.end(), x.depth, x.n);
+                        for (Count const& x : v) c.emplace_hint(c.end(), std::uint16_t(x.value), x.n);
                 }
         }
 };
@@ -403,14 +456,14 @@ class ByteSink final : public DepthSink<std::uint16_t>
         std::uint16_t value(int side, std::uint64_t i) const
         {
                 if (one_ && side == 1) return value(0, mirror_index(mi_, i));
-                if (solved_) { std::uint16_t d; depths(side, i, std::span(&d, 1)); return from_depth(Metric::dtm, d, 0); }
+                if (solved_) { std::uint16_t d; depths(side, i, std::span(&d, 1)); return from_depth(d); }
                 std::uint8_t const b = std::atomic_ref<std::uint8_t>(map_[side][i]).load(std::memory_order_acquire);
                 int d = b;
                 if (b >= g_esc) {
                         std::uint8_t const x = std::atomic_ref<std::uint8_t>(extra_[side][i]).load(std::memory_order_relaxed);
                         d = g_esc + ZRANGE * (b - g_esc) + x;
                 }
-                return from_depth(Metric::dtm, d, 0);
+                return from_depth(d);
         }
 
 public:
@@ -452,7 +505,7 @@ public:
         void put_slot(int side, std::uint64_t i, std::uint16_t v)
         {
                 if (one_ && side == 1) return;                  // a loop that still solves both sides: the same values again
-                int const d = to_depth(Metric::dtm, v);
+                int const d = to_depth(v);
                 std::uint8_t b = std::uint8_t(d);
                 if (d >= g_esc) {                                               // an escape token and its extra byte
                         if (d > max_depth_index(g_esc)) { beyond_.store(true, std::memory_order_relaxed); return; }
@@ -499,8 +552,8 @@ public:
 };
 
 std::uint16_t probe_file_value(Pos const& p0, Pos const& p, Material m);        // the probe files (below)
-std::uint8_t probe_file_wdl(Pos const& p0);
-std::uint16_t move_value_of_outcome(Pos const& p, Move const& mv, std::uint8_t w);
+Outcome probe_file_wdl(Pos const& p0);
+std::uint16_t move_value_of_outcome(Pos const& p, Move const& mv, Outcome w);
 bool g_inputs_in_memory = false;                                // every input decoded in memory (flatten_inputs)
 
 // Where the values of a finished material are, for the exits of the one being built: in its dependency file, mapped, the
@@ -535,7 +588,7 @@ std::uint16_t input_value(Input const& in, Pos const& p0)
 {
         Pos const p = in.mirrored || (in.one && p0.stm == 1) ? mirror(p0) : p0;
         sl::Table const& T = *in.side[std::size_t(p.stm)];
-        return from_depth(Metric::dtm, int(T.fn(T, in.index->index(p))), 0);
+        return from_depth(int(T.fn(T, in.index->index(p))));
 }
 
 // the value of a position for the side to move: the material being built from its sink, a finished one from its .dtm file
@@ -549,23 +602,20 @@ std::uint16_t probe(Pos const& p0)
         return probe_file_value(p0, p, m);
 }
 
-// win, draw or loss of a position for the side to move (dtm: the class is in the value)
-std::uint8_t probe_wdl(Pos const& p0) { return wdl_of(probe(p0)); }
+// the outcome of a position for the side to move
+Outcome probe_wdl(Pos const& p0) { return wdl_of(probe(p0)); }
 
 // the objective's end of the game by a move: breakthrough's promotion wins for the side making it
 bool wins_at_once(Pos const& p, Move const& mv) { return BREAKTHROUGH && is_promotion(p, mv); }
 
 // the outcome of the position a move leads to, for its side to move
-std::uint8_t next_wdl(Pos const& p, Move const& mv) { return wins_at_once(p, mv) ? std::uint8_t(WDL_LOSS) : probe_wdl(mv.next); }
+Outcome next_wdl(Pos const& p, Move const& mv) { return wins_at_once(p, mv) ? outcome::lost : probe_wdl(mv.next); }
 
 // the value of a move for the side making it: after a goal move only the outcome counts
 std::uint16_t move_value(Pos const& p, Move const& mv)
 {
         if (wins_at_once(p, mv)) return win(1);
-        if (goal_move(p, mv)) {
-                std::uint8_t const r = probe_wdl(mv.next);
-                return r == WDL_LOSS ? win(1) : r == WDL_WIN ? loss(1) : 0;
-        }
+        if (goal_move(p, mv)) return goal_value(probe_wdl(mv.next));
         std::uint16_t const v = probe(mv.next);
         return is_loss(v) ? win(plies(v) + 1) : is_win(v) ? loss(plies(v) + 1) : 0;
 }
@@ -992,10 +1042,11 @@ struct Bits3 {
 struct Mode {
         int bits = 8;
         bool parity = false;            // dtm: wins odd, losses even (one code per two plies)
+        bool dtz = false;               // moves out count 1 ply, or K + 1 (goal_value)
         bool exit_depths = false;       // an exit carries a depth (else every exit is a win, draw or loss in 1)
         bool ordered = true;            // the ply order (false: wdl only)
         bool generic = false;           // the generic engine for the byte cells too
-        bool signed_bytes() const { return bits == 8 && ordered && parity && exit_depths && !generic; }
+        bool signed_bytes() const { return bits == 8 && ordered && ((parity && exit_depths) || dtz) && !generic; }
 };
 }
 eng::Mode g_eng;                                                // the engine's mode, from the command line
@@ -1103,8 +1154,8 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         // an exit's value for the side moving: unordered as wdl only (win, draw or loss in 1)
         auto const exit_value = [&](Pos const& p, Move const& mv) -> std::uint16_t {
                 if (ord) return move_value(p, mv);
-                std::uint8_t const r = next_wdl(p, mv);
-                return r == WDL_LOSS ? win(1) : r == WDL_DRAW ? std::uint16_t(0) : loss(1);
+                Outcome const r = next_wdl(p, mv);
+                return r < 0 ? win(1) : r == outcome::drawn ? std::uint16_t(0) : loss(1);
         };
         auto const exits_value = [&](Pos const& p) -> std::uint16_t {
                 int wn = INF, l = 0;
@@ -1210,7 +1261,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         std::uint64_t const lo0 = lo;
                         // from the final files, the exits of a position into the finished materials and the outcomes they
                         // lead to; from the dependency files a read gives the depth at once
-                        std::vector<std::pair<Move, std::uint8_t>> exits;
+                        std::vector<std::pair<Move, Outcome>> exits;
                         std::vector<std::uint16_t> sdepth;
                         std::array<std::uint64_t, 8> wins_at{};         // this block's wins of depths below 8, the rest singly
                         g.for_each_position(lo, hi, t.k, [&](std::uint64_t id, Pos const& p) {
@@ -1229,8 +1280,8 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 });
                                 // the depths of the wins if there are any, of the losses only if every move loses
                                 bool won = false;
-                                for (auto const& [mv, w] : exits) { won |= w == WDL_LOSS; drawn |= w == WDL_DRAW; }
-                                if (won) { for (auto const& [mv, w] : exits) if (w == WDL_LOSS) add(move_value_of_outcome(p, mv, w)); }
+                                for (auto const& [mv, w] : exits) { won |= w < 0; drawn |= w == outcome::drawn; }
+                                if (won) { for (auto const& [mv, w] : exits) if (w < 0) add(move_value_of_outcome(p, mv, w)); }
                                 else if (wn == INF && !drawn && !in) for (auto const& [mv, w] : exits) add(move_value_of_outcome(p, mv, w));
                                 if (!any) {                                     // no move: the objective's end of the game
                                         if (GIVEAWAY) { cells.put(id, win_code(0)); ++n_win; ++wins_at[0]; }
@@ -1537,9 +1588,12 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                           << ", snapshot " << thousands(snap_bytes.load()) << " bytes" << std::endl;
 }
 
+// a group of a one-sided material that is its own mirror image: the whole material, or all the configurations of one total tempo
+bool own_mirror_image(Group const& g) { return g.all || (g.white < 0 && g.only == ~std::uint64_t(0)); }
+
 // ---------------------------------------------------------------- one group: a signed byte per position
 //
-// The sweeps of the generic engine for the depths of a dtm build, over the value bytes of src/value_window.hpp: a win is
+// The sweeps of the generic engine for the depths of a dtm or dtz build, over the value bytes of src/value_window.hpp: a win is
 // a positive byte and a loss its opposite, so a step back turns a loss into a win by its sign.
 //
 // Pass 0 looks up every move that leaves the group and writes what it knows: a win at once with its depth, also when a
@@ -1605,16 +1659,17 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
 {
         using rtb::Dir;
         using values::Code;
-        constexpr values::Ranks R{ WIN_PARITY };
+        values::Ranks const R = ranks_of_metric();
         std::uint64_t const P = g.P, NB = num_blocks(P);
 
         // The tables: cell q of table[stm] is position q with stm to move (0 White, 1 Black). A one-sided material is its
         // own colour mirror: one set of cells, position q with White to move, which Black's table reads as the mirror image
         // (position()): its moves and unmoves lead to White-to-move positions, cells of the same table. A depth is then acted on
         // once: White's sweep takes the candidates and the losses, Black's the wins.
+        // (So is a group of all the configurations of one total tempo, the dtz's.)
         // The cells are the sink's own bytes when the whole material is one group: its values are read from them in place
         ByteSink* const bytes_sink = dynamic_cast<ByteSink*>(&sink);
-        bool const sym = one_sided(g.mi->c) && g.all && bytes_sink != nullptr;
+        bool const sym = one_sided(g.mi->c) && own_mirror_image(g) && bytes_sink != nullptr;
         int const n_tables = sym ? 1 : 2;
         std::array<std::uint8_t*, 2> const lent = bytes_sink ? bytes_sink->lend(g, n_tables) : std::array<std::uint8_t*, 2>{};
         std::vector<Code, HugePages<Code>> held(lent[0] ? 0 : std::uint64_t(n_tables) * P);
@@ -1644,7 +1699,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         auto& windows = solved->windows;
         auto& counts = solved->counts;
         if (char const* e = std::getenv("EGDB_RTB_WINDOW"); e && *e)    // a smaller window (plies), to test the later ones
-                window.step = std::clamp(std::atoi(e) / 2 - 2, 1, values::Window::full);
+                window.step = std::clamp(R.rank(std::atoi(e)) - 2, 1, values::Window::full);
         static int const dir_mode = [] {
                 std::string const e = std::getenv("EGDB_RTB_DIR") ? std::getenv("EGDB_RTB_DIR") : "auto";
                 return e == "retro" ? 0 : e == "forward" ? 1 : 2;
@@ -1664,7 +1719,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
 
         auto const add = [&](Found&& t) {
                 for (std::size_t k : { 0, 1 }) {
-                        for (auto const& [d, n] : t.counts[k]) counts[k][d] += n;
+                        for (auto const& [v, n] : t.counts[k]) counts[k][v] += n;
                         std::erase_if(counts[k], [](auto const& c) { return c.second == 0; });
                         sweeps.undecided[k] += t.undecided[k];
                 }
@@ -1702,6 +1757,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         for (auto const& [n, b] : blocks) t.waiting[n].push_back(w.write(block, std::span(b).first(size)));
                 }
         };
+        auto const value = [](bool wins, int plies) { return wins ? win(plies) : loss(plies); };
         // the byte of a win or a loss now, and its place in a list if it is deep
         auto const code_of = [&](bool wins, int plies, std::uint64_t at, Deep& deep) -> Code {
                 int const rank = R.rank(plies);
@@ -1725,13 +1781,14 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         Found tally;
                         if (finished[lo / block_size] || (saved && saved->due())) return tally;
                         Deep deep;
-                        std::vector<std::pair<Move, std::uint8_t>> exits;
-                        std::array<std::uint32_t, 512> near{};          // the counts of the depths below 512
+                        std::vector<std::pair<Move, Outcome>> exits;
+                        std::array<std::uint32_t, 1024> near{};         // the counts of the values below 1024
                         std::int64_t decided = 0;
                         g.for_each_position(lo, hi, t.k, [&](std::uint64_t id, Pos const& p) {
                                 auto const put = [&](bool wins, int plies) {
                                         ++(wins ? tally.wins : tally.losses);
-                                        if (plies < int(near.size())) ++near[std::size_t(plies)]; else ++tally.counts[col][plies];
+                                        std::uint16_t const v = value(wins, plies);
+                                        if (v < near.size()) ++near[v]; else ++tally.counts[col][v];
                                         t.cells[id] = code_of(wins, plies, id - lo, deep);
                                         ++decided;
                                 };
@@ -1745,13 +1802,13 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 exits.clear();
                                 auto const [any, in] = ludi_moves::for_each_exit(p, men_inside(), [&](Move const& mv) {
                                         // a man move inside the material leads to a group in the sink, the others to files
-                                        if (!staged || (mv.captured.empty() && !is_promotion(p, mv)) || goal_move(p, mv) || wins_at_once(p, mv)) see(move_value(p, mv));
+                                        if (!staged || (mv.captured.empty() && !is_promotion(p, mv)) || wins_at_once(p, mv)) see(move_value(p, mv));
                                         else exits.push_back({ mv, probe_file_wdl(mv.next) });
                                 });
                                 // the depths of the wins if there are any, of the losses only if every move loses
                                 bool won = false;
-                                for (auto const& [mv, w] : exits) { won |= w == WDL_LOSS; drawn |= w == WDL_DRAW; }
-                                if (won) { for (auto const& [mv, w] : exits) if (w == WDL_LOSS) see(move_value_of_outcome(p, mv, w)); }
+                                for (auto const& [mv, w] : exits) { won |= w < 0; drawn |= w == outcome::drawn; }
+                                if (won) { for (auto const& [mv, w] : exits) if (w < 0) see(move_value_of_outcome(p, mv, w)); }
                                 else if (wn == INF && !drawn && !in) for (auto const& [mv, w] : exits) see(move_value_of_outcome(p, mv, w));
                                 if (!any) put(GIVEAWAY, 0);                     // no move: the objective's end of the game
                                 else if (wn < INF) put(true, wn);               // (with a move inside: perhaps faster)
@@ -1762,7 +1819,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 }
                                 else if (!in) put(false, l);                    // else unknown: its exits, if any, all lose
                         });
-                        for (std::size_t d = 0; d < near.size(); ++d) if (near[d] != 0) tally.counts[col][int(d)] = near[d];
+                        for (std::size_t v = 0; v < near.size(); ++v) if (near[v] != 0) tally.counts[col][std::uint16_t(v)] = near[v];
                         tally.undecided[col] = -decided;
                         deep.write(windows, col * NB + lo / block_size, hi - lo, tally);
                         finished[lo / block_size] = 1;
@@ -1784,10 +1841,14 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         // Ply p of side stm: it acts on the losses of the depth of its own parity at p or p - 1, and the wins likewise. White
         // (the even plies) has its losses of depth p and Black its wins of depth p (giveaway, its wins in 0 first: the other
         // way round), so a loss in d of one side marks the other's wins in d + 1 for its next sweep, and a win in d its
-        // candidates, checked in its next sweep for d + 1
+        // candidates, checked in its next sweep for d + 1.
+        // Without the parity both sides have losses and wins of every depth: depth d is two sweeps, White's 2d and Black's
+        // 2d + 1, and each acts on its losses and its wins of depth d. A win found in it, of depth d + 1, has its turn in the next two
         auto const losses_now = [&](int stm) { return (stm == 0) == (WIN_PARITY == 1); };
-        auto const loss_depth = [&](int stm, int ply) { return losses_now(stm) ? ply : ply - 1; };
-        auto const win_depth = [&](int stm, int ply) { return losses_now(stm) ? ply - 1 : ply; };
+        auto const loss_depth = [&](int stm, int ply) { return !R.halved ? ply / 2 : losses_now(stm) ? ply : ply - 1; };
+        auto const win_depth = [&](int stm, int ply) { return !R.halved ? ply / 2 : losses_now(stm) ? ply - 1 : ply; };
+        // the sweep of side stm that acts on a win or a loss
+        auto const turn = [&](int stm, bool wins, int plies) { return !R.halved ? 2 * plies + stm : plies + (losses_now(stm) == wins); };
 
         // to a later window: the finished depths to the scratch file, the last rank of this one along, the waiting list in
         double t_window = 0;
@@ -1825,7 +1886,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 for (std::size_t j = 0; j < size; ++j) {
                                         if (b[j] == 0) continue;
                                         if (cells[j] == (b[j] > 0 ? values::deep_win : values::deep_loss)) cells[j] = b[j];
-                                        else --tally.counts[k][b[j] > 0 ? R.win_plies(now.rank(b[j])) : R.loss_plies(now.rank(b[j]))];
+                                        else --tally.counts[k][b[j] > 0 ? win(R.win_plies(now.rank(b[j]))) : loss(R.loss_plies(now.rank(b[j])))];
                                 }
                                 return tally;
                         };
@@ -1841,12 +1902,15 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 bool const loss_phase = !sym || own.stm == 0, win_phase = !sym || own.stm == 1;
                 std::size_t const col = std::size_t(own.k), opp = std::size_t(other.k);
                 int const de = loss_depth(own.stm, ply), dw = win_depth(own.stm, ply);
-                auto const count = [&](int d) { auto const at = counts[col].find(d); return at == counts[col].end() ? std::int64_t(0) : at->second; };
-                std::int64_t const n_loss = loss_phase ? count(de) : 0, n_win = win_phase ? count(dw) : 0;
+                auto const count = [&](bool wins, int d) {
+                        auto const at = d < 0 ? counts[col].end() : counts[col].find(value(wins, d));
+                        return at == counts[col].end() ? std::int64_t(0) : at->second;
+                };
+                std::int64_t const n_loss = loss_phase ? count(false, de) : 0, n_win = win_phase ? count(true, dw) : 0;
                 Code const lost = de < 0 ? values::candidate : window.loss(R.rank(de)), won = dw < 0 ? values::candidate : window.win(R.rank(dw)),
                            marked = window.win(R.rank(de + 1));
-                // the wins of the other side that have had their turn, the fastest a win can be if there are none
-                int const due = ply <= WIN_PARITY ? values::fastest + 1 : window.win(R.rank(ply - 1 - WIN_PARITY));
+                // the wins of the other side that nothing can make faster any more, a code beyond the fastest win if there are none
+                int const due = !R.halved ? window.win(R.rank(de)) : ply <= WIN_PARITY ? values::fastest + 1 : window.win(R.rank(ply - 1 - WIN_PARITY));
                 if (dir_mode == 2 && win_phase) sweeps.dir_next[opp] = double(sweeps.undecided[opp]) < alpha * double(n_win) ? Dir::forward : Dir::retro;
                 bool const mark = sweeps.dir_next[opp] == Dir::retro && n_win != 0;
                 bool const check = loss_phase && sweeps.pending[col], fwd = check && sweeps.dir_next[col] == Dir::forward;
@@ -1902,7 +1966,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 ludi_moves::for_each_quiet_exit(w.p, men_inside(), [&](Move const& mv) { e = std::max(e, plies(move_value(w.p, mv))); });
                                 own.put(q, code_of(false, e, q - lo, deep));
                                 ++t.losses;
-                                if (e == de) { ++n_lost; mark_wins(w); } else ++t.counts[col][e];
+                                if (e == de) { ++n_lost; mark_wins(w); } else ++t.counts[col][loss(e)];
                         };
                         auto const handle = [&](std::uint64_t q) {
                                 ++t.scanned;
@@ -1917,11 +1981,11 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         else if (loss_phase) for_each_code(own.cells, lo, hi, std::array<Code, 2>{ values::candidate, c1 }, handle);
                         else for_each_code(own.cells, lo, hi, std::array<Code, 1>{ won }, handle);
                         if (n_marked != 0) {
-                                t.counts[opp][de + 1] += n_marked;
+                                t.counts[opp][win_value(de + 1)] += n_marked;
                                 for (int c = values::deep_win + 1; c <= values::fastest; ++c)
-                                        if (replaced[std::size_t(c)] != 0) t.counts[opp][R.win_plies(window.rank(c))] -= replaced[std::size_t(c)];
+                                        if (replaced[std::size_t(c)] != 0) t.counts[opp][win_value(R.win_plies(window.rank(c)))] -= replaced[std::size_t(c)];
                         }
-                        if (n_lost != 0) t.counts[col][de] += n_lost;
+                        if (n_lost != 0) t.counts[col][loss(de)] += n_lost;
                         t.undecided[opp] -= open;
                         t.undecided[col] -= std::int64_t(t.losses);
                         deep.write(windows, col * NB + lo / block_size, hi - lo, t);
@@ -1944,10 +2008,10 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         std::size_t const k = std::size_t(t.k);
                         bool const loss_phase = !sym || t.stm == 0, win_phase = !sym || t.stm == 1;
                         if (loss_phase && sweeps.pending[k]) best = std::min(best, sweeps.ply + (sweeps.ply + t.stm) % 2);
-                        for (auto at = counts[k].lower_bound(sweeps.ply - 1); at != counts[k].end() && at->first < best; ++at) {
-                                bool const wins = R.wins(at->first);
+                        for (auto at = counts[k].lower_bound(loss(std::max(R.halved ? sweeps.ply - 1 : sweeps.ply / 2, 0))); at != counts[k].end(); ++at) {
+                                bool const wins = is_win(at->first);
                                 if (!(wins ? win_phase : loss_phase)) continue;
-                                int const ply = at->first + (losses_now(t.stm) == wins);
+                                int const ply = turn(t.stm, wins, plies(at->first));
                                 if (ply >= sweeps.ply) { best = std::min(best, ply); break; }
                         }
                 }
@@ -1974,7 +2038,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         }
         double const t_sweeps = seconds_since(t1);
         int longest = -1;
-        for (Counts const& c : counts) if (!c.empty()) longest = std::max(longest, c.rbegin()->first);
+        for (Counts const& c : counts) if (!c.empty()) longest = std::max(longest, plies(c.rbegin()->first));
         plog.done(sweeps.n + 1, 0, longest, P * std::uint64_t(n_tables), seconds_since(t0));
         std::atomic_ref(g_stats.rounds).fetch_add(seconds_since(t1), std::memory_order_relaxed);
         if (logged)
@@ -1988,7 +2052,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         std::array<std::uint16_t, block_size> v;
                         auto const out = std::span(v).first(hi - lo);
                         solved->depths(k, NB, table[std::size_t(k)].cells, lo, out);
-                        std::ranges::transform(out, out.begin(), [](std::uint16_t d) { return from_depth(Metric::dtm, d, 0); });
+                        std::ranges::transform(out, out.begin(), [](std::uint16_t d) { return from_depth(d); });
                         sink.put_block(k, g, lo, out);
                 });
 }
@@ -2031,7 +2095,7 @@ MemoryNeed memory_need(Material c)
         m.slots = mi.size;
         for (auto const& g : groups) m.add(g);
         // a one-sided material: one side's positions; one table in the engine when it is solved whole (see solve_group_engine)
-        bool const one = one_sided(c), one_table = one && g_byte_sink && g_metric == Metric::dtm && g_eng.bits == 8 && groups.size() == 1 && groups[0].all;
+        bool const one = one_sided(c), one_table = one && g_byte_sink && g_metric != Metric::dtc && g_eng.bits == 8 && std::ranges::all_of(groups, own_mirror_image);
         if (one) m.positions = m.slots;
         std::uint64_t const T = (one_table ? 1 : 2) * m.max_group;
         // 10 bit planes (has a move inside, every exit loses, exits lost by now, won, lost, four frontiers, candidates); the level
@@ -2112,12 +2176,14 @@ struct SideStats {
         }
 };
 
+std::string stats_path(std::string const& dir, Material c) { return dir + (g_metric == Metric::dtz ? "/log/gen-dtz/" : "/log/gen/") + probe_name(c) + ".stats"; }
+
 // The stats file, log/gen/<name>.stats: per side to move, the legal positions won and lost in every number of plies (exact),
 // the draws, and the longest win and loss with a position (as rtbgen --stats). st: per stored side to move; in a one-sided
 // material Black to move has the mirror images
 void write_stats_file(std::string const& dir, Material c, MatIndex const& mi, std::array<SideStats, 2> const& st)
 {
-        std::string const path = dir + "/log/gen/" + probe_name(c) + ".stats";
+        std::string const path = stats_path(dir, c);
         std::filesystem::create_directories(std::filesystem::path(path).parent_path());
         std::ofstream f(path);
         f << "# " << probe_name(c) << " " << metric_name() << ": legal positions per side to move; plies exact\n";
@@ -2169,23 +2235,23 @@ void write_counts(std::string const& dir, Material c, MatIndex const& mi, std::a
         for (int side = 0; side < sides(c); ++side) {
                 SideStats& s = st[std::size_t(side)];
                 s.draws = mi.size;
-                for (auto const& [n_plies, n] : counts[std::size_t(side)]) {
-                        bool const wins = is_win(from_depth(Metric::dtm, 1 + n_plies, 0));
-                        auto& v = wins ? s.win : s.loss;
-                        v.resize(std::size_t(n_plies) + 1, 0);
+                for (auto const& [value, n] : counts[std::size_t(side)]) {
+                        auto& v = is_win(value) ? s.win : s.loss;
+                        v.resize(std::size_t(plies(value)) + 1, 0);
                         v.back() = std::uint64_t(n);
                         s.draws -= std::uint64_t(n);
-                        (wins ? s.longest_win : s.longest_loss).plies = n_plies;
+                        (is_win(value) ? s.longest_win : s.longest_loss).plies = plies(value);
                 }
                 Slots const first = reduce_blocks<Slots>(policy, mi.size, [&](std::uint64_t lo, std::uint64_t hi) {
                         std::array<std::uint16_t, block_size> v;
                         auto const block = std::span(v).first(hi - lo);
                         depths(side, lo, block);
-                        auto const find = [&](int n_plies) {
-                                auto const at = std::ranges::find(block, std::uint16_t(1 + n_plies));
-                                return n_plies < 0 || at == block.end() ? ~std::uint64_t(0) : lo + std::uint64_t(at - block.begin());
+                        auto const find = [&](int n_plies, auto const& value) {
+                                if (n_plies < 0) return ~std::uint64_t(0);
+                                auto const at = std::ranges::find(block, std::uint16_t(to_depth(value(n_plies))));
+                                return at == block.end() ? ~std::uint64_t(0) : lo + std::uint64_t(at - block.begin());
                         };
-                        return Slots{ find(s.longest_win.plies), find(s.longest_loss.plies) };
+                        return Slots{ find(s.longest_win.plies, win), find(s.longest_loss.plies, loss) };
                 });
                 s.longest_win.slot = first.win;
                 s.longest_loss.slot = first.loss;
@@ -2244,7 +2310,7 @@ void reset_peak_rss() { reset_peak_resident(); }
 // the resident set now, in bytes
 std::uint64_t rss_bytes() { return resident_bytes(); }
 
-std::string probe_tag(std::string const& kind);                  // what a file of that kind says it holds (below)
+std::string probe_tag(int kind);                                 // what a file of that kind says it holds (below)
 
 // gen of material c: its values in memory (the 8-bit sink; group files at rung 1), the materials its moves lead into
 // read from their .dtm files, then its two probe files from the values in memory. No files besides the probe files
@@ -2291,8 +2357,8 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         Phase phase = Phase::solving;
         if (whole) {
                 auto const number = [](char const* name, double otherwise) { char const* const e = std::getenv(name); return e && *e ? std::atof(e) : otherwise; };
-                saved.emplace(dir + "/checkpoint/" + probe_name(c) + ".ckpt",
-                              std::format("tbgen 2 {} {} {} {} parity {} exits {} direct {} window {} sides {}", g_eng.signed_bytes() ? "signed" : "generic", probe_tag("dep"), probe_name(c), metric_name(), g_eng.parity, g_eng.exit_depths, g_esc,
+                saved.emplace(dir + (g_metric == Metric::dtz ? "/checkpoint-dtz/" : "/checkpoint/") + probe_name(c) + ".ckpt",
+                              std::format("tbgen 3 {} {} {} {} parity {} exits {} direct {} window {} sides {}", g_eng.signed_bytes() ? "signed" : "generic", probe_tag(DEP), probe_name(c), metric_name(), g_eng.parity, g_eng.exit_depths, g_esc,
                                           number("EGDB_RTB_WINDOW", 0), sides(c)),
                               std::chrono::milliseconds(std::int64_t(60'000 * number("EGDB_CHECKPOINT", 60))), std::int64_t(number("EGDB_CHECKPOINT_POLLS", 0)));
                 g_checkpoint = &*saved;
@@ -2357,9 +2423,10 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         // the counts (positions per depth index and side to move): the wins, the losses, the longest
         auto const depths = [&](int s, std::uint64_t lo, std::span<std::uint16_t> out) {
                 if (bytes_sink) bytes_sink->depths(s, lo, out);
-                else for (std::uint16_t& d : out) d = std::uint16_t(to_depth(Metric::dtm, sink->at(s, lo++)));
+                else for (std::uint16_t& d : out) d = std::uint16_t(to_depth(sink->at(s, lo++)));
         };
         std::array<std::uint64_t, 2> wins{}, losses{};
+        std::uint64_t late = 0;                                 // the cursed wins and blessed losses among them, as stored
         std::array<Counts, 2> counts;
         int longest = 0;
         for (int side = 0; side < sides(c); ++side) {
@@ -2367,10 +2434,13 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                 if (bytes_sink && bytes_sink->solved()) found = bytes_sink->solved()->counts[std::size_t(side)];
                 else {
                         DepthCounts const n = depth_counts(c, side, depths, policy);
-                        for (std::size_t d = 1; d < DEPTHS; ++d) if (n[d] != 0) found.emplace_hint(found.end(), int(d) - 1, std::int64_t(n[d]));
+                        for (std::size_t d = 1; d < DEPTHS; ++d) if (n[d] != 0) found.emplace_hint(found.end(), from_depth(int(d)), std::int64_t(n[d]));
                 }
-                for (auto const& [n_plies, n] : found) (is_win(from_depth(Metric::dtm, 1 + n_plies, 0)) ? wins : losses)[std::size_t(side)] += std::uint64_t(n);
-                if (!found.empty()) longest = std::max(longest, found.rbegin()->first);
+                for (auto const& [value, n] : found) {
+                        (is_win(value) ? wins : losses)[std::size_t(side)] += std::uint64_t(n);
+                        if (is_late(plies(value))) late += std::uint64_t(n);
+                }
+                if (!found.empty()) longest = std::max(longest, plies(found.rbegin()->first));
         }
         if (g_write_stats) write_counts(dir, c, mi, counts, depths, policy);
         // the probe files, from the values in memory (as rtbgen compresses its tables before it exits): the dependency
@@ -2405,8 +2475,8 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         std::cout << "material " << probe_name(c) << " " << metric_name() << (g_group_files ? " group files" : g_byte_sink ? " bytes" : " array") << ": "
                   << thousands(groups.size()) << " groups" << (solved != groups.size() ? " (" + thousands(solved) + " solved, the others with their twins)" : std::string()) << ", " << thousands(positions) << " positions, " << thousands(mi.size) << " slots, wins " << thousands(wins[0]) << " / "
                   << thousands(wins[1]) << ", losses " << thousands(losses[0]) << " / " << thousands(losses[1]) << " (White / Black to move), longest " << longest
-                  << " plies, peak RSS " << thousands(std::max(peak_solve, peak_write)) << " MB, " << duration(sec) << std::endl;
-        std::cout << "probe files " << probe_path(dir, c, "dtm") << " " << thousands(fb.bytes[1]) << " bytes, " << probe_path(dir, c, "wdl") << " " << thousands(fb.bytes[2]) << " bytes ("
+                  << " plies" << (rule_plies() != 0 ? std::format(", {} cursed or blessed (more than {} plies)", thousands(late), rule_plies()) : std::string()) << ", peak RSS " << thousands(std::max(peak_solve, peak_write)) << " MB, " << duration(sec) << std::endl;
+        std::cout << "probe files " << probe_path(dir, c, DEPTH) << " " << thousands(fb.bytes[1]) << " bytes, " << probe_path(dir, c, WDL) << " " << thousands(fb.bytes[2]) << " bytes ("
                   << thousands(st.left_out) << " capture positions left out): solve " << duration(t_solve) << ", peak RSS " << thousands(peak_solve) << " MB; probe files " << duration(t_write) << ", peak RSS "
                   << thousands(peak_write) << " MB" << std::endl;
         print_stats(c, positions, groups.size(), sec);
@@ -2414,7 +2484,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
 }
 
 std::vector<Material> open_store(std::string const& dir, int n);                // the probe files (below)
-std::uint8_t probe_file_wdl(Pos const& p0);
+Outcome probe_file_wdl(Pos const& p0);
 
 // ---------------------------------------------------------------- checks
 
@@ -2519,7 +2589,7 @@ bool check_all(std::string const& dir, int n)
                                 }
                 total += checked;
                 std::cout << "check " << probe_name(c) << " " << metric_name() << ": " << checked << " positions, " << bad_s
-                          << " differences from the successors, " << bad_w << " in the .wdl file; draws with no capture for either side " << quiet_draws[0]
+                          << " differences from the successors, " << bad_w << " in the ." << file_kind(WDL) << " file; draws with no capture for either side " << quiet_draws[0]
                           << " / " << quiet_draws[1] << " (White / Black to move), longest win " << longest << " plies" << std::endl;
                 ok = ok && bad_s == 0 && bad_w == 0;
         }
@@ -2570,7 +2640,7 @@ bool compare_thompson86(std::string const& dir, std::string const& dir86, int n)
 std::string show_value(std::uint16_t v)
 {
         if (v == 0) return "draw";
-        return std::string(is_win(v) ? "win" : "loss") + " in " + std::to_string(plies(v)) + " plies";
+        return std::string(outcome_name(wdl_of(v))) + " in " + std::to_string(plies(v)) + " plies";
 }
 
 // ---------------------------------------------------------------- the probe files (layout A)
@@ -2605,7 +2675,13 @@ std::string rules_name()
 }
 // (dep, dt3 and wd2: the side to move last in both tables, and the .dtm in half codes; the files tagged full, dtm and wdl had
 // both tables in the order of Black to move)
-std::string probe_tag(std::string const& kind) { return rules_name() + " " + board_name() + " " + (kind == "dep" ? "dep" : kind == "dtm" ? "dt3" : "wd2"); }
+// (dtz, wdlk and depk: with the K of the K-ply rule, 0 without one: a file of another K is refused)
+std::string probe_tag(int kind)
+{
+        static constexpr std::array dtm{ "dep", "dt3", "wd2" };
+        std::string const what = g_metric == Metric::dtz ? std::format("{}/{}", file_kind(kind), rule_plies()) : std::string(dtm[std::size_t(kind)]);
+        return rules_name() + " " + board_name() + " " + what;
+}
 
 // XXH64, seed 0, of n bytes, fed a page at a time
 std::uint64_t xxh64_pages(std::uint8_t const* p, std::size_t n)
@@ -2616,7 +2692,7 @@ std::uint64_t xxh64_pages(std::uint8_t const* p, std::size_t n)
 }
 
 // the bytes of a probe file (syzygy_layouts' format): the tag in the header, the XXH64 after the end
-void seal_probe_file(std::vector<std::uint8_t>& bytes, std::string const& kind)
+void seal_probe_file(std::vector<std::uint8_t>& bytes, int kind)
 {
         sl::PackHeader h;
         std::memcpy(&h, bytes.data(), sizeof h);
@@ -2707,7 +2783,6 @@ void write_bytes(std::string const& path, std::vector<std::uint8_t> const& bytes
 // The write log: a line per sub-table as its grammar is built (the file, the side to move, the slots, the capture
 // positions left out, the values that occur, the sub-table's bytes, bits per slot and slots per byte, the time), then a line
 // for the files (the same of both sides: the capture positions count, so the dependency file, .dtm and .wdl compare)
-char const* const file_kind[3] = { "dep", "dtm", "wdl" };      // as SubTables::t
 // positions per byte: two decimals below 100, else whole with thousands separators (a constant sub-table: millions)
 std::string per_byte(std::uint64_t positions, std::uint64_t bytes)
 {
@@ -2734,7 +2809,7 @@ void sub_table(Material c, int k, int s, rpvf::RangeSource const& source, std::u
         p = pg_build(source, size, value, k == 1, probe_name(c), st);
         double const sec = seconds_since(t);
         std::uint64_t const bytes = sub_table_bytes(p);
-        std::printf("%s %5s %4s %15s %15s %6zu %15s %8.3f %9s %10.3f %13s\n", rtb::date_time().c_str(), file_kind[k], s ? "B" : "W", thousands(size).c_str(),
+        std::printf("%s %5s %4s %15s %15s %6zu %15s %8.3f %9s %10.3f %13s\n", rtb::date_time().c_str(), file_kind(k), s ? "B" : "W", thousands(size).c_str(),
                     thousands(left_out).c_str(), value.size(), thousands(bytes).c_str(), 8.0 * double(bytes) / double(std::max<std::uint64_t>(size, 1)),
                     per_byte(size, bytes).c_str(), sec,
                     thousands(std::uint64_t(double(size) / std::max(sec, 1e-6))).c_str());
@@ -2777,7 +2852,7 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
         std::array<std::vector<std::uint64_t>, 2> dc;
         static auto const outcome = [] {                        // win, draw or loss, of a depth index
                 std::array<std::uint8_t, DEPTHS> a;
-                for (std::size_t d = 0; d < DEPTHS; ++d) a[d] = wdl_of(from_depth(Metric::dtm, int(d), 0));
+                for (std::size_t d = 0; d < DEPTHS; ++d) a[d] = std::uint8_t(outcome_code(wdl_of(from_depth(int(d)))));
                 return a;
         }();
         // the stored positions per depth index, the capture positions left out
@@ -2838,7 +2913,7 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
         }
         if (!captures) out.left_out = held[0].left + held[1].left;
         else for (std::size_t s : { 0, 1 })
-                for (std::size_t d = 1; d < DEPTHS; ++d) if (held[s].depths[d] != 0) out.depths[s].emplace_hint(out.depths[s].end(), int(d) - 1, std::int64_t(held[s].depths[d]));
+                for (std::size_t d = 1; d < DEPTHS; ++d) if (held[s].depths[d] != 0) out.depths[s].emplace_hint(out.depths[s].end(), from_depth(int(d)), std::int64_t(held[s].depths[d]));
         // the terminals of a side: the values that occur, the most common first (of the dependency file the depth indices, of the .dtm their
         // halves, of the .wdl the outcomes), and per depth index its terminal
         struct Terminals {
@@ -2860,7 +2935,7 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
                 });
                 return sides;
         };
-        auto const dtm = captures ? terminals(0, [](int d) { return std::uint16_t(d); }) : terminals(1, [](int d) { return std::uint16_t(half_code(d)); });
+        auto const dtm = captures ? terminals(0, [](int d) { return std::uint16_t(d); }) : terminals(1, [](int d) { return std::uint16_t(depth_code(d)); });
         auto const wdl = terminals(0, [&](int d) { return std::uint16_t(outcome[std::size_t(d)]); });
         // a source of the terminals of side s, without the draws (k = 0) or with them (k = 1); a don't-care gets the more
         // common one, so the lesser terminal, of those of the stored slots next to it on either side
@@ -2932,10 +3007,10 @@ FileBytes write_files(std::string const& dir, Material c, SubTables const& st)
                 for (std::size_t s = 0; s < tk.size(); ++s)
                         if (k != 1 || st.kept < 0 || int(s) == st.kept) items.push_back({ std::uint32_t(k == 2 ? 0 : 1), std::uint32_t(s), &tk[s] });
                 std::vector<std::uint8_t> bytes = sl::pack(items);
-                seal_probe_file(bytes, file_kind[k]);
-                write_bytes(probe_path(dir, c, file_kind[k]), bytes);
+                seal_probe_file(bytes, k);
+                write_bytes(probe_path(dir, c, k), bytes);
                 out.bytes[std::size_t(k)] = bytes.size();
-                what += std::string(what.empty() ? "" : ", ") + file_kind[k] + "/" + probe_name(c) + "." + file_kind[k] + " " + thousands(bytes.size()) + " bytes ("
+                what += std::string(what.empty() ? "" : ", ") + file_kind(k) + "/" + probe_name(c) + "." + file_kind(k) + " " + thousands(bytes.size()) + " bytes ("
                         + std::format("{:.3f}", 8.0 * double(bytes.size()) / double(std::max<std::uint64_t>(tk.size() * mat_index(c).size, 1))) + " bits/pos, "
                         + per_byte(tk.size() * mat_index(c).size, bytes.size()) + " pos/byte)";
         }
@@ -2982,7 +3057,7 @@ struct DepFile { sl::Package K; std::array<sl::Table const*, 2> side{}; };
 std::map<Material, DepFile> g_dep_files;                      // the same, the dependency files
 
 // a mapped package's tag against that of its kind, and its tables made ready to read
-bool ready_package(sl::Package& K, std::string const& path, std::string const& kind, std::string* why)
+bool ready_package(sl::Package& K, std::string const& path, int kind, std::string* why)
 {
         sl::PackHeader h;
         std::memcpy(&h, K.base, sizeof h);
@@ -2995,11 +3070,11 @@ bool ready_package(sl::Package& K, std::string const& path, std::string const& k
 bool open_dep_file(std::string const& dir, Material m, std::string* why)
 {
         if (g_dep_files.contains(m)) return true;
-        std::string const path = probe_path(dir, m, "dep");
+        std::string const path = probe_path(dir, m, DEP);
         if (!std::filesystem::exists(path)) { *why = "missing " + path; return false; }
         DepFile& f = g_dep_files[m];
         auto const fail = [&](std::string const& w) { *why = w; g_dep_files.erase(m); return false; };
-        if (!sl::open_package(path, f.K, why) || !ready_package(f.K, path, "dep", why)) return fail(*why);
+        if (!sl::open_package(path, f.K, why) || !ready_package(f.K, path, DEP, why)) return fail(*why);
         for (std::size_t i = 0; i < f.K.dir.size(); ++i) {
                 sl::PackEntry const& e = f.K.dir[i];
                 if (e.kind != 1 || e.side >= std::uint32_t(sides(m)) || f.side[e.side] || (!e.is_const && e.positions != mat_index(m).size)) return fail(path + ": an unexpected sub-table");
@@ -3010,9 +3085,9 @@ bool open_dep_file(std::string const& dir, Material m, std::string* why)
 }
 
 // open one probe file of a stored material (once): its tag, its sub-tables, their sizes
-bool open_probe_file(std::string const& dir, Material m, std::string const& kind, std::string* why)
+bool open_probe_file(std::string const& dir, Material m, int kind, std::string* why)
 {
-        int const k = kind == "wdl" ? 1 : 0;
+        int const k = kind == WDL ? 1 : 0;
         if (g_files.contains({ m, k })) return true;
         std::string const path = probe_path(dir, m, kind);
         if (g_frozen) { std::cerr << "not opened before the passes: " << path << std::endl; std::abort(); }
@@ -3035,7 +3110,7 @@ bool open_probe_file(std::string const& dir, Material m, std::string const& kind
 // the .dtm of a material, with its .wdl: the .dtm leaves out the draws, and after the command drop one side to move
 bool open_depth_files(std::string const& dir, Material m, std::string* why)
 {
-        if (!open_probe_file(dir, m, "dtm", why) || !open_probe_file(dir, m, "wdl", why)) return false;
+        if (!open_probe_file(dir, m, DEPTH, why) || !open_probe_file(dir, m, WDL, why)) return false;
         g_files.find({ m, 0 })->second.wdl = g_files.find({ m, 1 })->second.side;
         return true;
 }
@@ -3073,36 +3148,37 @@ void open_inputs(std::string const& dir, Material c)
 sl::Table const& probe_table(Material m, int kind, int stm)
 {
         auto it = g_files.find({ m, kind });
-        if (it == g_files.end()) { std::cerr << "not opened before the passes: " << probe_name(m) << (kind ? " wdl" : " dtm") << std::endl; std::abort(); }
+        if (it == g_files.end()) { std::cerr << "not opened before the passes: " << probe_name(m) << ' ' << file_kind(kind ? WDL : DEPTH) << std::endl; std::abort(); }
         return *it->second.side[std::size_t(stm)];
 }
 
-std::uint8_t probe_file_wdl(Pos const& p0);
+Outcome probe_file_wdl(Pos const& p0);
 
 // The value of a position of outcome w (from the .wdl files) in the finished materials, read from their files: nothing
 // more to read for a draw; with a capture, or with its side to move dropped from the .dtm, its moves, of a win only
 // those into a loss; else one read of the .dtm
-std::uint16_t value_of_outcome(Pos const& p0, std::uint8_t w);
+std::uint16_t value_of_outcome(Pos const& p0, Outcome w);
 
 // the outcome of the position a move leads to, from the .wdl files
-std::uint8_t next_file_wdl(Pos const& p, Move const& mv) { return wins_at_once(p, mv) ? std::uint8_t(WDL_LOSS) : probe_file_wdl(mv.next); }
+Outcome next_file_wdl(Pos const& p, Move const& mv) { return wins_at_once(p, mv) ? outcome::lost : probe_file_wdl(mv.next); }
 
 // the value of a move into outcome w for the side making it
-std::uint16_t move_value_of_outcome(Pos const& p, Move const& mv, std::uint8_t w)
+std::uint16_t move_value_of_outcome(Pos const& p, Move const& mv, Outcome w)
 {
-        if (w == WDL_DRAW) return 0;
-        if (wins_at_once(p, mv) || goal_move(p, mv)) return w == WDL_LOSS ? win(1) : loss(1);
+        if (w == outcome::drawn) return 0;
+        if (wins_at_once(p, mv) || goal_move(p, mv)) return goal_value(w);
         int const n = plies(value_of_outcome(mv.next, w)) + 1;
-        return w == WDL_LOSS ? win(n) : loss(n);
+        return w < 0 ? win(n) : loss(n);
 }
 
-std::uint16_t value_from_moves(Pos const& p0, std::uint8_t w)
+std::uint16_t value_from_moves(Pos const& p0, Outcome w)
 {
         std::uint16_t best = no_move_value();
         bool first = true;
         ludi_moves::for_each_move(p0, [&](Move const& mv) {
-                std::uint8_t const next = w == WDL_WIN ? next_file_wdl(p0, mv) : std::uint8_t(WDL_WIN);      // a loss: every move into a win
-                if (w == WDL_WIN && next != WDL_LOSS) return true;
+                // of a loss every move leads into a win; with a K-ply rule it matters whether that is a cursed one
+                Outcome const next = w > 0 || rule_plies() != 0 ? next_file_wdl(p0, mv) : outcome::won;
+                if (w > 0 && next >= 0) return true;
                 std::uint16_t const x = move_value_of_outcome(p0, mv, next);
                 best = first ? x : better(best, x);
                 first = false;
@@ -3111,17 +3187,17 @@ std::uint16_t value_from_moves(Pos const& p0, std::uint8_t w)
         return best;
 }
 
-std::uint16_t value_of_outcome(Pos const& p0, std::uint8_t w)
+std::uint16_t value_of_outcome(Pos const& p0, Outcome w)
 {
-        if (w == WDL_DRAW) return 0;
+        if (w == outcome::drawn) return 0;
         if ((p0.m[p0.stm] | p0.k[p0.stm]).empty()) return no_move_value();
         if (ludi_moves::has_capture(p0)) return value_from_moves(p0, w);
         Pos const p = build_pos(p0);
         Material const m = material_of(p);
         auto const it = g_files.find({ m, 0 });
-        if (it == g_files.end()) { std::cerr << "not opened before the passes: " << probe_name(m) << " dtm" << std::endl; std::abort(); }
+        if (it == g_files.end()) { std::cerr << "not opened before the passes: " << probe_name(m) << ' ' << file_kind(DEPTH) << std::endl; std::abort(); }
         sl::Table const* const T = it->second.side[std::size_t(p.stm)];
-        return T ? from_depth(Metric::dtm, depth_of_half(int(T->fn(*T, mat_index(m).index(p))), w), 0) : value_from_moves(p0, w);
+        return T ? from_depth(depth_of_code(int(T->fn(*T, mat_index(m).index(p))), w)) : value_from_moves(p0, w);
 }
 
 // the value of a position of a finished material from its .dtm and .wdl files: the best of its captures if the side to
@@ -3129,16 +3205,16 @@ std::uint16_t value_of_outcome(Pos const& p0, std::uint8_t w)
 std::uint16_t probe_file_value(Pos const& p0, Pos const& p, Material m)
 {
         auto it = g_files.find({ m, 0 });
-        if (it == g_files.end()) { std::cerr << "not opened before the passes: " << probe_name(m) << " dtm" << std::endl; std::abort(); }
+        if (it == g_files.end()) { std::cerr << "not opened before the passes: " << probe_name(m) << ' ' << file_kind(DEPTH) << std::endl; std::abort(); }
         ProbeFile const& f = it->second;
         if (f.in_memory) {
                 FlatTable& F = f.flat[std::size_t(p.stm)];
                 std::uint64_t const i = mat_index(m).index(p);
                 int d;
-                if (F.memo_get(i, d)) return from_depth(Metric::dtm, d, 0);     // known: no capture, or resolved before
-                if (!ludi_moves::has_capture(p0)) { F.mark_known(i); return from_depth(Metric::dtm, F.at(i), 0); }
+                if (F.memo_get(i, d)) return from_depth(d);     // known: no capture, or resolved before
+                if (!ludi_moves::has_capture(p0)) { F.mark_known(i); return from_depth(F.at(i)); }
                 std::uint16_t const v = value_from_successors(p0);
-                F.memo_put(i, to_depth(Metric::dtm, v));
+                F.memo_put(i, to_depth(v));
                 return v;
         }
         return value_of_outcome(p0, probe_file_wdl(p0));
@@ -3174,15 +3250,15 @@ bool decode_bytes(sl::Table const& T, std::uint64_t size, std::vector<std::uint8
         return ok;
 }
 
-// whether a sub-table of half codes has a depth beyond a byte (254: the memo of a flat table needs the last)
+// whether a sub-table of depth codes may have a depth beyond a byte (254: the memo of a flat table needs the last)
 bool beyond_byte(sl::Table const& T)
 {
-        auto const beyond = [](int h) { return 2 * h + 2 > 254; };
+        auto const beyond = [](int code) { return std::max(depth_of_code(code, outcome::won), depth_of_code(code, outcome::cursed)) > 254; };
         if (T.is_const) return beyond(int(T.const_value));
         return std::ranges::any_of(T.g.val12, [&](std::uint16_t v) { return v != 0xffff && beyond(v); });
 }
 
-// every half code of a sub-table: a byte each, or two if one's depth is beyond a byte
+// every depth code of a sub-table: a byte each, or two if one's depth is beyond a byte
 template<class ExecutionPolicy>
 bool decode_depth_table(sl::Table const& T, std::uint64_t size, FlatTable& F, ExecutionPolicy const& policy, std::string* why)
 {
@@ -3206,18 +3282,19 @@ bool decode_depths(Material m, int s, FlatTable& F, ExecutionPolicy const& polic
         if (!decode_bytes(*f.wdl[std::size_t(s)], size, w, policy, why)) return false;
         if (sl::Table const* const T = f.side[std::size_t(s)]) {
                 if (!decode_depth_table(*T, size, F, policy, why)) return false;
-                for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {        // the depth of a half code and an outcome
-                        for (std::uint64_t i = a; i < b; ++i) F.put(i, w[i] == WDL_DRAW ? 0 : depth_of_half(F.at(i), w[i]));
+                for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {        // the depth of a code and an outcome
+                        for (std::uint64_t i = a; i < b; ++i) { Outcome const o = outcome_of_code(w[i]); F.put(i, o == outcome::drawn ? 0 : depth_of_code(F.at(i), o)); }
                 });
                 return true;
         }
         F.v16.assign(size, 0);                                  // the side dropped: each position from its moves
         for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {
                 for (std::uint64_t i = a; i < b; ++i) {
-                        if (w[i] == WDL_DRAW) continue;
+                        Outcome const o = outcome_of_code(w[i]);
+                        if (o == outcome::drawn) continue;
                         Pos p;
                         mat_index(m).pos(i, s, p);
-                        if (!ludi_moves::has_capture(p)) F.v16[i] = std::uint16_t(to_depth(Metric::dtm, value_from_moves(p, w[i])));
+                        if (!ludi_moves::has_capture(p)) F.v16[i] = std::uint16_t(to_depth(value_from_moves(p, o)));
                 }
         });
         if (std::ranges::max(F.v16) <= 254) { F.v8.assign(F.v16.begin(), F.v16.end()); F.v16 = {}; }
@@ -3270,23 +3347,21 @@ void flatten_inputs(Material c, ExecutionPolicy const& policy)
 }
 
 // win, draw or loss from the .wdl files (the search's lookup): the best of the captures, or one read
-std::uint8_t probe_file_wdl(Pos const& p0)
+Outcome probe_file_wdl(Pos const& p0)
 {
         if ((p0.m[p0.stm] | p0.k[p0.stm]).empty()) return wdl_of(no_move_value());
         if (ludi_moves::has_capture(p0)) {
-                bool won = false, drawn = false;
+                Outcome best = outcome::lost;
                 ludi_moves::for_each_move(p0, [&](Move const& mv) {
-                        std::uint8_t const r = wins_at_once(p0, mv) ? std::uint8_t(WDL_LOSS) : probe_file_wdl(mv.next);
-                        won |= r == WDL_LOSS;
-                        drawn |= r == WDL_DRAW;
-                        return !won;
+                        best = std::max(best, Outcome(-next_file_wdl(p0, mv)));
+                        return best != outcome::won;
                 });
-                return won ? WDL_WIN : drawn ? WDL_DRAW : WDL_LOSS;
+                return best;
         }
         Pos const p = build_pos(p0);
         Material const m = material_of(p);
         sl::Table const& T = probe_table(m, 1, p.stm);
-        return std::uint8_t(T.fn(T, mat_index(m).index(p)));
+        return outcome_of_code(T.fn(T, mat_index(m).index(p)));
 }
 
 // what a check of a block's positions finds, added up over the blocks (reduce_blocks)
@@ -3348,10 +3423,10 @@ bool tbver_material(std::string const& dir, Material c, ExecutionPolicy const& p
                                 Pos p;
                                 mi.pos(i, s, p);
                                 if (ludi_moves::has_capture(p)) { cap[std::size_t(s)][i >> 6] |= std::uint64_t(1) << (i & 63); ++t.skipped; continue; }
-                                std::uint16_t const v = from_depth(Metric::dtm, d.at(i), 0);
+                                std::uint16_t const v = from_depth(d.at(i));
                                 sink.put_slot(s, i, v);
                                 ++t.compared;
-                                if (w[i] != wdl_of(v) && t.outcomes++ < 3) std::cerr << "W " << fen_of(p) << " .wdl " << int(w[i]) << " .dtm " << show_value(v) << std::endl;
+                                if (outcome_of_code(w[i]) != wdl_of(v) && t.outcomes++ < 3) std::cerr << "W " << fen_of(p) << " ." << file_kind(WDL) << ' ' << int(w[i]) << " ." << file_kind(DEPTH) << ' ' << show_value(v) << std::endl;
                         }
                         return t;
                 });
@@ -3374,7 +3449,7 @@ bool tbver_material(std::string const& dir, Material c, ExecutionPolicy const& p
                                 Pos p;
                                 mi.pos(i, s, p);
                                 std::uint16_t const v = probe(p), sv = value_from_successors(p);
-                                if (v != sv && t.depths++ < 3) std::cerr << "S " << fen_of(p) << " .dtm " << show_value(v) << " from its moves " << show_value(sv) << std::endl;
+                                if (v != sv && t.depths++ < 3) std::cerr << "S " << fen_of(p) << " ." << file_kind(DEPTH) << ' ' << show_value(v) << " from its moves " << show_value(sv) << std::endl;
                                 ++t.compared;
                         }
                         return t;
@@ -3382,9 +3457,9 @@ bool tbver_material(std::string const& dir, Material c, ExecutionPolicy const& p
         g_frozen = false;
         g_sink = nullptr;
         bool const ok = against_moves.depths == 0 && stored_slots.outcomes == 0 && !sink.beyond();
-        std::cout << "tbver " << probe_name(c) << " dtm: " << thousands(against_moves.compared) << " positions checked against their moves (stored " << thousands(stored_slots.compared) << ", captures "
+        std::cout << "tbver " << probe_name(c) << ' ' << metric_name() << ": " << thousands(against_moves.compared) << " positions checked against their moves (stored " << thousands(stored_slots.compared) << ", captures "
                   << thousands(stored_slots.skipped) << (ns == 1 ? ", one side: the other its mirror image" : "") << "), " << thousands(against_moves.depths) << " differ from their moves, "
-                  << thousands(stored_slots.outcomes) << " stored outcomes differ from the .wdl, " << duration(seconds_since(t0)) << ", peak RSS " << thousands(peak_rss_mb()) << " MB"
+                  << thousands(stored_slots.outcomes) << " stored outcomes differ from the ." << file_kind(WDL) << ", " << duration(seconds_since(t0)) << ", peak RSS " << thousands(peak_rss_mb()) << " MB"
                   << (ok ? ", ok" : ", DIFFERENCES") << std::endl;
         return ok;
 }
@@ -3402,10 +3477,10 @@ int check_material(std::string const& dir, std::string const& name)
         }
         Material const m{ wm, wp - wm, bm, bp - bm };
         if (!stored(m) || probe_name(m) != name) { std::cerr << "check: " << name << " is not a stored material of this board" << std::endl; return 2; }
-        bool const has_dtm = std::filesystem::exists(probe_path(dir, m, "dtm")), has_wdl = std::filesystem::exists(probe_path(dir, m, "wdl"));
+        bool const has_dtm = std::filesystem::exists(probe_path(dir, m, DEPTH)), has_wdl = std::filesystem::exists(probe_path(dir, m, WDL));
         if (!has_dtm && !has_wdl) { std::cout << "check " << name << ": not built" << std::endl; return 77; }
         bool ok = true;
-        for (std::string const kind : { "dtm", "wdl" }) {
+        for (int const kind : { DEPTH, WDL }) {
                 std::string const path = probe_path(dir, m, kind);
                 drop_from_cache(path);
                 std::ifstream in(path, std::ios::binary | std::ios::ate);
@@ -3425,7 +3500,7 @@ int check_material(std::string const& dir, std::string const& name)
                 else if (!open_probe_file(dir, m, kind, &why)) {}
                 else why.clear();
                 if (!why.empty()) { std::cout << "check " << name << ": " << path << ": " << why << std::endl; ok = false; continue; }
-                std::cout << "check " << name << ": " << kind << " ok, " << thousands(bytes.size()) << " bytes, XXH64 " << std::format("{:016x}", x) << std::endl;
+                std::cout << "check " << name << ": " << file_kind(kind) << " ok, " << thousands(bytes.size()) << " bytes, XXH64 " << std::format("{:016x}", x) << std::endl;
         }
         return ok ? 0 : 1;
 }
@@ -3433,7 +3508,7 @@ int check_material(std::string const& dir, std::string const& name)
 int check_store(std::string const& dir)
 {
         std::set<std::string> names;
-        for (std::string const kind : { "dtm", "wdl" })
+        for (std::string const kind : { file_kind(DEPTH), file_kind(WDL) })
                 if (std::filesystem::is_directory(dir + "/" + kind))
                         for (auto const& e : std::filesystem::directory_iterator(dir + "/" + kind))
                                 if (e.path().extension() == "." + kind) names.insert(e.path().stem().string());
@@ -3455,7 +3530,7 @@ bool sound_inputs(Material c, ExecutionPolicy const& policy)
                         std::vector<std::uint32_t> pages(T.num_pages);
                         std::iota(pages.begin(), pages.end(), 0u);
                         bool const ok = std::all_of(policy, pages.begin(), pages.end(), [&](std::uint32_t b) { return decode.sound(b); });
-                        if (!ok) std::cerr << probe_path(g_dir, m, "dep") << ": page CRC" << std::endl;
+                        if (!ok) std::cerr << probe_path(g_dir, m, DEP) << ": page CRC" << std::endl;
                         return ok;
                 });
         });
@@ -3505,7 +3580,7 @@ bool tbver_dep_material(std::string const& dir, Material c, ExecutionPolicy cons
                         }
                 }
                 for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {
-                        for (std::uint64_t i = a; i < b; ++i) sink.put_slot(s, i, from_depth(Metric::dtm, f.at(i), 0));
+                        for (std::uint64_t i = a; i < b; ++i) sink.put_slot(s, i, from_depth(f.at(i)));
                 });
         }
         auto const t1 = std::chrono::steady_clock::now();
@@ -3542,9 +3617,9 @@ bool tbver_dep_material(std::string const& dir, Material c, ExecutionPolicy cons
                                 Pos p;
                                 mi.pos(i, s, p);
                                 if (ludi_moves::has_capture(p)) continue;
-                                std::uint16_t const f = dep[i - a], v = from_depth(Metric::dtm, f, 0);
-                                if (has && d.at(i) != f && t.depths++ < 3) std::cerr << "D " << fen_of(p) << " .dtm " << d.at(i) << " dep " << f << std::endl;
-                                if (w[i] != wdl_of(v) && t.outcomes++ < 3) std::cerr << "W " << fen_of(p) << " .wdl " << int(w[i]) << " dep " << show_value(v) << std::endl;
+                                std::uint16_t const f = dep[i - a], v = from_depth(f);
+                                if (has && d.at(i) != f && t.depths++ < 3) std::cerr << "D " << fen_of(p) << " ." << file_kind(DEPTH) << ' ' << d.at(i) << " dep " << f << std::endl;
+                                if (outcome_of_code(w[i]) != wdl_of(v) && t.outcomes++ < 3) std::cerr << "W " << fen_of(p) << " ." << file_kind(WDL) << ' ' << int(w[i]) << " dep " << show_value(v) << std::endl;
                                 ++t.compared;
                         }
                         return t;
@@ -3554,9 +3629,9 @@ bool tbver_dep_material(std::string const& dir, Material c, ExecutionPolicy cons
         g_frozen = false;
         g_sink = nullptr;
         bool const ok = against_moves.depths == 0 && files.depths == 0 && files.outcomes == 0 && !sink.beyond();
-        std::cout << "tbver " << probe_name(c) << " dtm (dependency files): " << thousands(against_moves.compared) << " positions checked against their moves ("
-                  << duration(t_succ) << "), " << against_moves.depths << " differ; " << thousands(files.compared) << " positions of the .dtm and .wdl compared with the dependency file ("
-                  << duration(t_cmp) << "), " << files.depths << " .dtm and " << files.outcomes << " .wdl differ; " << duration(seconds_since(t0)) << ", peak RSS "
+        std::cout << "tbver " << probe_name(c) << ' ' << metric_name() << " (dependency files): " << thousands(against_moves.compared) << " positions checked against their moves ("
+                  << duration(t_succ) << "), " << against_moves.depths << " differ; " << thousands(files.compared) << " positions of the ." << file_kind(DEPTH) << " and ." << file_kind(WDL) << " compared with the dependency file ("
+                  << duration(t_cmp) << "), " << files.depths << " ." << file_kind(DEPTH) << " and " << files.outcomes << " ." << file_kind(WDL) << " differ; " << duration(seconds_since(t0)) << ", peak RSS "
                   << peak_rss_mb() << " MB" << (ok ? ", ok" : ", DIFFERENCES") << std::endl;
         return ok;
 }
@@ -3566,7 +3641,7 @@ std::vector<Material> open_store(std::string const& dir, int n)
 {
         std::vector<Material> out;
         for (Material const m : stored_materials_up_to(n)) {
-                if (!std::filesystem::exists(probe_path(dir, m, "dtm"))) continue;
+                if (!std::filesystem::exists(probe_path(dir, m, DEPTH))) continue;
                 mat_index(m);
                 mat_index(mirror_of(m));
                 std::string why;
@@ -3586,7 +3661,7 @@ bool probe_positions(std::string const& dir, std::vector<std::string> fens)
         for (std::string const& fen : fens) {
                 Pos p;
                 if (!parse_fen(fen, p)) { std::cerr << "bad FEN " << fen << std::endl; return false; }
-                std::cout << fen << "\tdtm " << show_value(probe(p)) << "\twdl " << int(probe_file_wdl(p)) << std::endl;
+                std::cout << fen << '\t' << metric_name() << ' ' << show_value(probe(p)) << "\twdl " << outcome_code(probe_file_wdl(p)) << std::endl;
                 for (auto const& mv : ludi_moves::moves(p))
                         std::cout << "  " << fen_of(mv.next) << "\t" << show_value(move_value(p, mv)) << " (for the side to move)" << std::endl;
         }
@@ -3601,6 +3676,7 @@ std::string best_line(Pos p, std::uint16_t v)
                 for (auto const& mv : ludi_moves::moves(p)) {
                         if (move_value(p, mv) != v) continue;
                         line += (line.empty() ? "" : " ") + notation(mv);
+                        if (goal_move(p, mv)) return line;
                         p = mv.next;
                         break;
                 }
@@ -3752,11 +3828,11 @@ bool print_longest(std::string const& dir, int n)
 // stored depth indices, decoded straight into a byte per slot (two only beyond a byte), and each capture position (a
 // don't-care in the .dtm) the depth of the best of its captures, put in its place, through the other materials' .dtm
 // files (decoded in memory, flatten_inputs). val: per side to move (a one-sided material: White to move only); the
-// value of a slot: from_depth(Metric::dtm, val[s].at(i), 0)
+// value of a slot: from_depth(val[s].at(i))
 template<class ExecutionPolicy>
 bool final_values(std::string const& dir, Material c, ExecutionPolicy const& policy, std::array<FlatTable, 2>& val)
 {
-        if (g_dep) { std::cerr << "from the .dtm files, not with EGDB_DEP=1" << std::endl; return false; }
+        if (g_dep) { std::cerr << "from the final files, not with EGDB_DEP=1" << std::endl; return false; }
         g_dir = dir;
         MatIndex const& mi = mat_index(c);
         open_inputs(dir, c);
@@ -3773,7 +3849,7 @@ bool final_values(std::string const& dir, Material c, ExecutionPolicy const& pol
                                         Pos p;
                                         mi.pos(i, s, p);
                                         if (!ludi_moves::has_capture(p)) continue;
-                                        int const d = to_depth(Metric::dtm, value_from_successors(p));
+                                        int const d = to_depth(value_from_successors(p));
                                         if (!F.v16.empty()) F.v16[i] = std::uint16_t(d);
                                         else if (d <= 254) F.v8[i] = std::uint8_t(d);
                                         else beyond.store(true, std::memory_order_relaxed);
@@ -3799,7 +3875,7 @@ bool write_dep(std::string const& dir, Material c, ExecutionPolicy const& policy
         dep_sub_tables(c, depths, policy, st);
         std::uint64_t const bytes = write_files(dir, c, st).bytes[0];
         g_frozen = false;
-        std::cout << "dep " << probe_name(c) << ": " << thousands(bytes) << " bytes (.dtm " << thousands(std::filesystem::file_size(probe_path(dir, c, "dtm")))
+        std::cout << "dep " << probe_name(c) << ": " << thousands(bytes) << " bytes (." << file_kind(DEPTH) << ' ' << thousands(std::filesystem::file_size(probe_path(dir, c, DEPTH)))
                   << "), " << duration(seconds_since(t0)) << std::endl;
         return true;
 }
@@ -3839,14 +3915,14 @@ bool drop_side(std::string const& dir, Material c)
         std::string why;
         if (!stored(c)) { std::cerr << probe_name(c) << " is the mirror of a stored material" << std::endl; return false; }
         if (!open_depth_files(dir, c, &why)) { std::cerr << why << std::endl; return false; }
-        std::string const path = probe_path(dir, c, "dtm");
+        std::string const path = probe_path(dir, c, DEPTH);
         std::uint64_t const before = std::filesystem::file_size(path);
         sl::Package const& K = g_files.find({ c, 0 })->second.K;
         if (K.dir.size() != 2) { std::cout << "drop " << probe_name(c) << ": one side already" << std::endl; return true; }
         std::array<std::vector<std::uint8_t>, 2> one;
         for (std::size_t i : { 0, 1 }) one[i] = sl::pack_one(K, i);
         std::size_t const keep = one[1].size() < one[0].size();
-        seal_probe_file(one[keep], "dtm");
+        seal_probe_file(one[keep], DEPTH);
         write_bytes(path, one[keep]);
         std::cout << "drop " << probe_name(c) << ": " << (K.dir[keep].side ? "Black" : "White") << " to move kept, " << thousands(before) << " -> " << thousands(one[keep].size()) << " bytes" << std::endl;
         return true;
@@ -3862,9 +3938,9 @@ bool stats_after(std::string const& dir, Material c, ExecutionPolicy const& poli
         if (!final_values(dir, c, policy, val)) return false;
         MatIndex const& mi = mat_index(c);
         write_stats(dir, c, mi, [&](int s, std::uint64_t i, std::span<std::uint16_t> out) {
-                for (std::uint16_t& v : out) v = from_depth(Metric::dtm, val[std::size_t(s)].at(i++), 0);
+                for (std::uint16_t& v : out) v = from_depth(val[std::size_t(s)].at(i++));
         }, policy);
-        std::cout << "stats " << probe_name(c) << ": " << dir << "/log/gen/" << probe_name(c) << ".stats, " << duration(seconds_since(t0)) << ", peak RSS "
+        std::cout << "stats " << probe_name(c) << ": " << stats_path(dir, c) << ", " << duration(seconds_since(t0)) << ", peak RSS "
                   << thousands(peak_rss_mb()) << " MB" << std::endl;
         return true;
 }
@@ -3876,6 +3952,12 @@ int main(int argc, char* argv[])
         init_cc();
         g_granularity = Granularity::material;             // tbgen's default: the whole material class (dtz: by total tempo)
         std::vector<std::string> a(argv + 1, argv + argc);
+        // the last argument dtz: the command is about a dtz store (build, longest, checkall, cmp86 and plan name the metric themselves)
+        if (static constexpr std::array own{ "build", "longest", "checkall", "cmp86", "plan", "configure" };
+            a.size() > 1 && a.back() == "dtz" && std::ranges::find(own, a[0]) == own.end()) {
+                g_metric = Metric::dtz;
+                a.pop_back();
+        }
 #if EGDB_TBVER
         // tbver <dir> wp bp wm bm [seq|par|threads=N]: ver of one material's probe files (Ronald's rtbver; dtm). Built from
         // this source with -DEGDB_TBVER=1, the program offers nothing else
@@ -3883,12 +3965,11 @@ int main(int argc, char* argv[])
                 std::cout << board_name() << ' ' << base_rules() << " mirror=" << mirror_name() << " men=" << start_men() << " objective=" << objective_name() << std::endl;
                 return 0;
         }
-        if (a.size() != 5 && a.size() != 6) { std::cerr << "usage: tbver <dir> wp bp wm bm [seq|par|threads=N]" << std::endl; return 2; }
+        if (a.size() != 5 && a.size() != 6) { std::cerr << "usage: tbver <dir> wp bp wm bm [seq|par|threads=N] [dtz]" << std::endl; return 2; }
         {
                 int const wp = std::stoi(a[1]), bp = std::stoi(a[2]), wm = std::stoi(a[3]), bm = std::stoi(a[4]);
                 if (wm < 0 || bm < 0 || wm > wp || bm > bp) { std::cerr << "not a material: wp bp wm bm" << std::endl; return 2; }
                 Material const c{ wm, wp - wm, bm, bp - bm };
-                g_metric = Metric::dtm;
                 g_dep = dep_from_env();
                 bool const par = a.size() == 6 && (a[5] == "par" || a[5].starts_with("threads="));
                 std::optional<ThreadLimit> limit;
@@ -3904,7 +3985,7 @@ int main(int argc, char* argv[])
                 std::cout << board_name() << ' ' << base_rules() << " mirror=" << mirror_name() << " men=" << start_men() << " objective=" << objective_name() << std::endl;
                 return 0;
         }
-        if (a.empty()) { std::cerr << "usage: tbprobe <dir> [FEN...|-]   (no FEN: the start position; -: the FENs on stdin, one per line)" << std::endl; return 2; }
+        if (a.empty()) { std::cerr << "usage: tbprobe <dir> [FEN...|-] [dtz]   (no FEN: the start position; -: the FENs on stdin, one per line)" << std::endl; return 2; }
         {
                 std::vector<std::string> fens(a.begin() + 1, a.end());
                 if (fens.size() == 1 && fens[0] == "-") {
@@ -3963,6 +4044,7 @@ int main(int argc, char* argv[])
                         else { std::cerr << "unknown option " << a[i] << std::endl; return 2; }
                 }
                 g_eng.parity = g_eng.ordered && g_metric == Metric::dtm;
+                g_eng.dtz = g_metric == Metric::dtz;
                 g_eng.exit_depths = g_eng.ordered && (g_metric == Metric::dtm || (g_metric == Metric::dtc && g_granularity != Granularity::material));
                 // primary=wdl: the depths as a by-product of a 4-bit table (a reduction every other ply is the log)
                 if (primary_wdl && !bits_given) g_eng.bits = 4;
@@ -3970,8 +4052,8 @@ int main(int argc, char* argv[])
                         std::cerr << "bits: 8 for every target; 4 for wdl, dtz and dtc with exits in 1 (dtc: whole-material groups); 3 and 2 for wdl" << std::endl;
                         return 2;
                 }
-                // the probe files of layout A hold dtm (and the outcome from it); dtc and dtz have no probe files yet
-                if (g_metric != Metric::dtm) { std::cerr << "build: dtm only (the probe files of dtc and dtz are not defined yet)" << std::endl; return 2; }
+                if (g_metric == Metric::dtc) { std::cerr << "build: dtm or dtz (the probe files of dtc are not defined yet)" << std::endl; return 2; }
+                if (g_eng.dtz && !g_eng.signed_bytes() && rule_plies() != 0) { std::cerr << "build: the K-ply rule needs the engine of signed bytes" << std::endl; return 2; }
                 if (par && !limit) g_threads = int(std::thread::hardware_concurrency());
                 g_dep = dep_from_env();
                 bool const ok = par ? build_material(a[1], mat_at(2), std::execution::par) : build_material(a[1], mat_at(2), std::execution::seq);
@@ -4005,7 +4087,7 @@ int main(int argc, char* argv[])
         }
         if (a.size() == 6 && a[0] == "drop") return drop_side(a[1], mat_at(2)) ? 0 : 1;      // drop <dir> wp bp wm bm
         if (a.size() >= 2 && a[0] == "probe") return probe_positions(a[1], std::vector<std::string>(a.begin() + 2, a.end())) ? 0 : 1;
-        std::cerr << "usage: tbgen build <dir> wp bp wm bm dtm [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [auto|groups|bytes|array] [nostats] [material|tempi|configuration] [mem=MB]"
+        std::cerr << "usage: tbgen build <dir> wp bp wm bm dtm|dtz [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [auto|groups|bytes|array] [nostats] [material|tempi|configuration] [mem=MB]"
                      " | bench n [samples] | configure n dtm|dtc|dtz [granularity] | check <dir> <name> | checkall <dir> n dtm | longest <dir> n dtm | serve <dir> [white black] | cmp86 <dir> <dir_thompson86> n dtm | probe <dir> [FEN...] | dep <dir> wp bp wm bm [threads=N] | stats <dir> wp bp wm bm [threads=N] | reencode <dir> <out> wp bp wm bm [threads=N]" << std::endl;
         return 2;
 }

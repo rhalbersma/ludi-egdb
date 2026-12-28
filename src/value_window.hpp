@@ -12,7 +12,8 @@
 //        +2        deep_win     a certain win deeper than the window, its depth in a waiting list
 //        +3 .. +127 a win      rank 127 - c of the window
 //
-// Rank k is 2k or 2k + 1 plies: a win and a loss never take the same number of plies modulo 2, so the sign tells which.
+// Of a dtm rank k is 2k or 2k + 1 plies: a win and a loss never take the same number of plies modulo 2, so the sign tells
+// which. Of a dtz it is k plies: the loser can be made to convert, so wins and losses both take any number.
 // The window slides: window n starts at rank step * n and has step + 2 ranks, its first the last-but-one of window n - 1.
 // Going to a later window (see Windows) writes the depths that are finished to a scratch file, and they become +-127: this
 // fast or faster, the depth is on disk. The depths found ahead of their window wait in lists in the same file, a list per
@@ -44,13 +45,13 @@ inline constexpr Code drawn = -128, deep_loss = -2, candidate = -1, unknown = 0,
 constexpr bool is_win(int c) { return c > deep_win; }
 constexpr bool is_loss(int c) { return c < deep_loss && c != drawn; }
 
-// Plies and ranks. win_parity: the plies of a win modulo 2
+// Plies and ranks. halved: two plies to a rank, a win taking win_parity modulo 2 and a loss the other parity
 struct Ranks {
+        bool halved;
         int win_parity;
-        constexpr int win_plies(int rank) const { return 2 * rank + win_parity; }
-        constexpr int loss_plies(int rank) const { return 2 * rank + 1 - win_parity; }
-        static constexpr int rank(int plies) { return plies >> 1; }
-        constexpr bool wins(int plies) const { return (plies & 1) == win_parity; }
+        constexpr int win_plies(int rank) const { return halved ? 2 * rank + win_parity : rank; }
+        constexpr int loss_plies(int rank) const { return halved ? 2 * rank + 1 - win_parity : rank; }
+        constexpr int rank(int plies) const { return halved ? plies >> 1 : plies; }
 };
 
 // Window n, at ranks step * n and on

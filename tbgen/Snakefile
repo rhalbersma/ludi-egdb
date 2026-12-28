@@ -12,7 +12,7 @@
 # is named np-wp-bp-wm-bm (pieces, white pieces, black pieces, white men, black men, two digits each, e.g.
 # 12-06-06-03-03); inside, a tuple (wm, wk, bm, bk) with kings.
 #
-# Layout A, dtm. As Ronald's rtbgen and rtbver, two programs, here two jobs per material in one run, interleaved:
+# Layout A, dtm (metric=dtz: dtz, see METRIC). As Ronald's rtbgen and rtbver, two programs, here two jobs per material in one run, interleaved:
 #   gen_<m>    tbgen: m solved in memory, the materials m leads into read from their dependency files (compressed, mapped),
 #              once their vers have passed; then m's two probe files and its dependency file, written once from the values in
 #              memory. No checks inside
@@ -92,9 +92,15 @@ BASE = config.get('dir', 'data/international/6x6')   # <data>/<rules>/<board>
 PIECES = str(config.get('pieces', 6))
 SIDES = sorted(map(int, PIECES.split('v')), reverse=True) if 'v' in PIECES else None
 N = sum(SIDES) if SIDES else int(PIECES)
-METRIC = 'dtm'                          # layout A: dtm (and the outcome from it); dtc and dtz have no probe files yet
-if str(config.get('metric', 'dtm')) != 'dtm':
-    raise ValueError(f"metric={config['metric']}: the probe files of layout A hold dtm only for now")
+# metric=dtm (default), or dtz: the distance to a capture or a man move, under the variant's K-ply rule. A dtz store has its
+# own names (dtz/<name>.dtz, wdlk/<name>.wdlk, depk/<name>.depk, log/gen-dtz, log/ver-dtz), so both can be in one directory
+METRIC = str(config.get('metric', 'dtm'))
+if METRIC not in ('dtm', 'dtz'):
+    raise ValueError(f'metric={METRIC}: dtm or dtz (dtc has no probe files yet)')
+DTZ = METRIC == 'dtz'
+KIND = {'depth': 'dtz', 'wdl': 'wdlk', 'dep': 'depk'} if DTZ else {'depth': 'dtm', 'wdl': 'wdl', 'dep': 'dep'}
+LOGS = '-dtz' if DTZ else ''            # log/gen, log/ver and log/check
+OF = ' dtz' if DTZ else ''              # the last argument of the commands that take a store
 D = BASE
 POLICY = config.get('policy', 'auto')   # auto: the large materials alone on all cores (see sched)
 BITS = str(config.get('bits', ''))      # the engine's cell: 8 (default; dtm needs it)
@@ -174,15 +180,15 @@ def deps(m):
 
 
 def dtm_file(n):
-    return f'{D}/dtm/{n}.dtm'
+    return f'{D}/{KIND["depth"]}/{n}.{KIND["depth"]}'
 
 
 def wdl_file(n):
-    return f'{D}/wdl/{n}.wdl'
+    return f'{D}/{KIND["wdl"]}/{n}.{KIND["wdl"]}'
 
 
 def dep_file(n):
-    return f'{D}/dep/{n}.dep'
+    return f'{D}/{KIND["dep"]}/{n}.{KIND["dep"]}'
 
 
 def inputs(m):
@@ -280,12 +286,12 @@ def claim(n):
 
 
 def ver_done(n):
-    return f'{D}/log/ver/{n}.ok'
+    return f'{D}/log/ver{LOGS}/{n}.ok'
 
 
 rule all:
     input: [dtm_file(name(m)) for m in MATERIALS] + [wdl_file(name(m)) for m in MATERIALS]
-           + ([ver_done(name(m)) for m in MATERIALS] + [f'{D}/log/check.ok'] if VER else [])
+           + ([ver_done(name(m)) for m in MATERIALS] + [f'{D}/log/check{LOGS}.ok'] if VER else [])
 
 
 # a job's command: its log written, and on failure a .fail file next to the log (removed first, so that only the
@@ -303,9 +309,9 @@ def logged(cmd, env=(), touch=''):
 # at the end of a run: every probe file read back from the disk, against its checksum
 rule check:
     input: [ver_done(name(m)) for m in MATERIALS]
-    output: f'{D}/log/check.ok'
-    log: f'{D}/log/check.log'
-    shell: logged('{ENGINE} check {D}', touch='{output}')
+    output: f'{D}/log/check{LOGS}.ok'
+    log: f'{D}/log/check{LOGS}.log'
+    shell: logged('{ENGINE} check {D}{OF}', touch='{output}')
 
 
 # the dependency files that a stopped run left of materials that nothing needs any more
@@ -333,31 +339,31 @@ for _m in MATERIALS:
             name: f'dep_{_n}'
             input: [ancient(f) for f in [dtm_file(_n), wdl_file(_n), ver_done(_n)] + [dtm_file(name(d)) for d in deps(_m)]]
             output: temp(dep_file(_n))
-            log: f'{D}/log/gen/{_n}.dep.log'
+            log: f'{D}/log/gen{LOGS}/{_n}.dep.log'
             resources: mem_mb=claim(_n)
             priority: PRIO[_n]
             threads: sched(_n)[0]
             params: m=args(_n), flat_mb=claim_mb(PLAN[_n], MEM) // 2       # the inputs decoded in memory: half the claim
-            shell: logged('{ENGINE} dep {D} {params.m} threads={threads}', env=('EGDB_DEP=0', 'EGDB_FLAT_MB={params.flat_mb}'))
+            shell: logged('{ENGINE} dep {D} {params.m} threads={threads}{OF}', env=('EGDB_DEP=0', 'EGDB_FLAT_MB={params.flat_mb}'))
         continue
     rule:
         name: f'gen_{_n}'
         input: inputs(_m)
         output: [dtm_file(_n), wdl_file(_n)] + ([temp(dep_file(_n))] if DEP else [])
-        log: f'{D}/log/gen/{_n}.log'
+        log: f'{D}/log/gen{LOGS}/{_n}.log'
         resources: mem_mb=claim(_n)
         priority: PRIO[_n]
         threads: sched(_n)[0]
         params: m=args(_n), policy=sched(_n)[1], gran=GRAN[_n]
-        shell: logged('{ENGINE} build {D} {params.m} dtm {params.policy} {ENGINE_OPTS} {SINK} {STATS} {params.gran} mem={resources.mem_mb}')
+        shell: logged('{ENGINE} build {D} {params.m} {METRIC} {params.policy} {ENGINE_OPTS} {SINK} {STATS} {params.gran} mem={resources.mem_mb}')
     if VER:
         rule:
             name: f'ver_{_n}'
             input: [dtm_file(_n), wdl_file(_n)] + ([dep_file(_n)] if DEP else []) + inputs(_m)
             output: ver_done(_n)
-            log: f'{D}/log/ver/{_n}.log'
+            log: f'{D}/log/ver{LOGS}/{_n}.log'
             resources: mem_mb=claim(_n)
             priority: PRIO[_n]
             threads: sched(_n)[0]
             params: m=args(_n), policy=sched(_n)[1]
-            shell: logged('{VER_ENGINE} {D} {params.m} {params.policy}', touch='{output}')
+            shell: logged('{VER_ENGINE} {D} {params.m} {params.policy}{OF}', touch='{output}')

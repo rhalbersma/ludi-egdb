@@ -694,6 +694,7 @@ std::vector<Group> groups_of(Material c)
                 std::map<std::pair<int, int>, std::uint64_t> by;        // (total, White's or -1) -> configurations
                 for (auto const& [t, n] : tempo_counts(c)) by[{ t.first + t.second, by_white ? t.first : -1 }] += n;
                 for (auto const& [k, n] : by) out.push_back(make(k.first, k.second, n));
+                if (!by_white && out.size() == 1) { out[0].distance = -1; out[0].all = true; }  // one total: the whole material
         }
         return out;
 }

@@ -127,8 +127,39 @@ groups are the configurations in index order: the group files are the material's
 reads its slot, and a twin is copied into its place when its turn comes. This needs the squares numbered row by row
 from White's promotion row (a `static_assert` at `MatIndex`), whatever the move generator's padded embedding.
 
-Only dtm is built for now. dtc and dtz need only the outcome of the materials their moves lead into (every move out
-of a material is a goal move there), which the `.wdl` files hold; their own probe files are not defined yet.
+## dtz and the K-ply rule
+
+`tbgen build <dir> wp bp wm bm dtz` (Snakefile: `metric=dtz`) builds the distance to a capture or a man move, the moves that
+end the count of a draw rule: a game is drawn after K plies by kings without a capture, unless the side to move has no moves
+then. K is the variant's in Ludi-dctl (`max_reversible_moves`: 80 for checkers, 50 for international draughts, 0 for none);
+`EGDB_MAX_REVERSIBLE` sets another, to test the rule on small boards. As in Syzygy there are five outcomes, with the plies
+counted from 0:
+
+| outcome | meaning | in the `.wdlk` |
+|---|---|---|
+| +2 | a win in at most K plies | 4 |
+| +1 | a cursed win: in more than K plies, a draw under the rule | 3 |
+| 0 | a draw | 2 |
+| -1 | a blessed loss: in more than K plies, a draw under the rule | 1 |
+| -2 | a loss in at most K plies | 0 |
+
+* A move that ends the count takes 1 ply, or K + 1 if it leads to a cursed win or a blessed loss. Every value has its exact
+  plies, the cursed and the blessed too.
+* With n plies already counted, a win or a loss is real if n plus its plies is at most K.
+* Ply for ply the rule makes no win shorter, and it leaves alone who wins if a cursed win counts as a win. With K beyond the
+  deepest value the files hold the same values as without the rule.
+
+The files are `dtz/<name>.dtz`, `wdlk/<name>.wdlk` and the dependency file `depk/<name>.depk`, and the logs are in `log/gen-dtz` and
+`log/ver-dtz`, so a dtm and a dtz store can share a directory. The `.dtz` holds the plies, and of a cursed win or a blessed loss
+those beyond K + 1; otherwise it is made as the `.dtm`. The tag has K (`checkers 6x6 dtz/80`), and a file of another K is refused.
+The commands that take a store (`probe`, `check`, `serve`, `stats`, `dep`, `drop`, `reencode`, and the programs tbver and tbprobe)
+take `dtz` as their last argument.
+
+A material is solved one total tempo at a time, with only king moves inside, by the same engine as the dtm: a byte is one ply, not
+two, as wins and losses can both take any number, and a window has 125 plies. Only a material whose configurations all have the same
+total tempo (such as one of kings) has checkpoints; a dtz build of another begins again after a stop.
+
+dtc has no probe files yet.
 
 **The pieces of a run.** `12` names every material of at most 12 pieces, `6v6` every material of at most 6 pieces
 against at most 6: `tbgen plan 6v6 dtm`, `pieces=6v6` for the Snakefile. A game that starts with 6 men a side never
@@ -186,7 +217,7 @@ tbgen build <dir> wp bp wm bm dtm [bits=8|4] [primary=depth|wdl] [material|tempi
 tbver <dir> wp bp wm bm [seq|par|threads=N]
 ```
 
-`solve_group_signed` builds `dtm`, over one signed byte per position, 0 unknown, positive a win and negative a loss, the
+`solve_group_signed` builds `dtm` and `dtz`, over one signed byte per position, 0 unknown, positive a win and negative a loss, the
 faster the further from 0, so that a step back turns a loss into a win by its sign:
 
 | byte | meaning |
@@ -208,8 +239,8 @@ dependency file holds.
 
 `engine=generic` takes the loop before it (`solve_group_engine`, synthesis 7.9): rtbgen's sweeps with rtbgenp's codes, a sliding
 window with reductions, a direction (forward or retrograde) chosen per sweep, over cells of 8, 4 or 3 bits.
-* `dtm`: 8 bits (dtz and dtc, which the engine also builds, and the wdl target wait for probe files of their own;
-  `build` refuses them for now).
+* `dtm`: 8 bits. `dtz`: without the K-ply rule only (`EGDB_MAX_REVERSIBLE=0`). (dtc, which the engine also builds, and the
+  wdl target wait for probe files of their own; `build` refuses them for now.)
 * `tempi` and `configuration` cut a material into finer groups (man moves become exits with their depths).
 * The older loops stay available by name as references: `cell8`, `rtb`, `frontier`, `scan` (and for dtc and dtz
   `wdl3`, `wdl2`, `wdlz`).
