@@ -80,6 +80,9 @@
 //                                                            material of at most n pieces, both colours
 //        tbgen probe <dir> [FEN...]                         the value of each position (default: the start position)
 //                                                            and of each of its moves, from the probe files
+//        wl N [<dir>]                                        breakthrough: win or loss in one bit, of every position with at
+//                                                            most N men, in memory and in one look at each (see wl.hpp);
+//                                                            with <dir> each is compared with the files there
 // <dir>: the store, <data>/<rules>/<board> (see probe_path)
 
 #include "../src/board.hpp"
@@ -4111,6 +4114,8 @@ bool stats_after(std::string const& dir, Material c, ExecutionPolicy const& poli
 }
 } // namespace
 
+#include "wl.hpp"
+
 int main(int argc, char* argv[])
 {
         init_tables();
@@ -4123,6 +4128,7 @@ int main(int argc, char* argv[])
                 g_metric = a.back() == "dtz" ? Metric::dtz : Metric::dtc;
                 a.pop_back();
         }
+        if ((a.size() == 2 || a.size() == 3) && a[0] == "wl") return wl::run(std::stoi(a[1]), a.size() == 3 ? a[2] : "");
 #if EGDB_TBVER
         // tbver <dir> wp bp wm bm [seq|par|threads=N]: ver of one material's probe files (Ronald's rtbver; dtm). Built from
         // this source with -DEGDB_TBVER=1, the program offers nothing else
