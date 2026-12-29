@@ -299,7 +299,7 @@ The loop:
 | A window of 125 depths | none | 125 plies | 125 plies | 250 plies |
 | Bits per position in the table | 2 | 8 | 8 | 8 |
 | Written | outcome | outcome and depth | outcome and depth | outcome and depth |
-| In this program | not now (see below) | yes | yes | yes |
+| Program | `wdl.hpp` | `solve_group_signed` | `solve_group_signed` | `solve_group_signed` |
 
 **Why the order matters.** The first loss that reaches a position gives it its depth. If a loss in 9 were passed on before a loss
 in 5, a win in 6 would be stored as a win in 10. Without depths a win is a win, whichever loss proved it, so WDL may use every
@@ -337,17 +337,33 @@ Frisian only two kings against one has a limit, so a WDL build would need depths
 * A position with a capture has only moves out, so pass 0 decides it. If it draws it is a `D` too, though it can no longer be won: a loss
   that reaches a `D` has to test for a capture first, as the move just taken back was not legal then. In the bytes of the other metrics
   these two have codes of their own (`+1` and `-128`), in two bits there is no room for that.
-* All four codes are taken, so nothing in the cell says that a result is new. The loop needs a queue of new results or
-  passes over the whole table. With a third bit (`wdl3` below) the cell says it.
+* All four codes are taken, so nothing in the cell says that a result is new, and nothing needs to: without depths it does not have to
+  wait. A new win is followed up at once, and a new loss goes on a short stack that is emptied before the next cell.
 
-Both have been written and measured, in the program before it moved to Ludi-dctl. All materials to 7 pieces, 6x6, the passes only:
+The builder (`wdl.hpp`):
 
-| | international | checkers | positions checked |
-|---|---|---|---|
-| `wdl3`: 3 bits, new results marked in the cell | 23.6 s | 34.2 s | 62 M and 109 M |
-| `wdl2`: 2 bits, forward passes and then a queue | 52.6 s | 61.2 s | 131 M and 223 M |
+```
+tbgen build <dir> wp bp wm bm wdl [threads=N] [mem=MB]
+```
 
-(Those cells were bytes, or half bytes; a table of really 2 or 3 bits per cell has not been measured.)
+* After pass 0 one pass over the table does everything. It passes on every loss, and looks at every unknown position once, for what
+  pass 0 found itself. A thread that has passed on 4,096 losses in a row leaves the rest of its stack to the others.
+* Of two threads that decide the last two wins a position waits for, the later one sees both, so no loss is missed.
+* The price of two bits is that a position is looked at once for each of its moves that turns out to be a win. With a mark of its own
+  for a candidate that is once per pass.
+* It writes `wdl/<name>.wdl`, byte for byte the file of a dtm build, and the dependency file `depw/<name>.depw`. It reads nothing but
+  dependency files.
+* It has no checkpoints yet and no ver, and `configure` and the Snakefile have not been tried with it. It refuses Frisian draughts, whose
+  two kings against one need depths.
+* The table is a quarter of the dtm's. Writing the files is not smaller: RePair takes about two bytes per position of a side.
+
+Checked against the files of the dtm: 6x6 international draughts and checkers up to 6 pieces, 82 materials each, all the same.
+The time of solving them, 2 threads on a machine busy with other work:
+
+| | dtm | wdl | with the files written: dtm | wdl |
+|---|---|---|---|---|
+| international | 10.4 s | 7.5 s | 22.9 s | 14.5 s |
+| checkers | 9.9 s | 6.1 s | 24.0 s | 12.5 s |
 
 ## The generic engine (the default)
 
