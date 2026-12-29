@@ -103,6 +103,17 @@ class Site:
         return (f'<table class="tbl"><tr><th>{t("Zet van wit", "White’s move")}</th><th>{t("Waarde", "Value")}</th><th></th>'
                 f'<th>{t("Stellingen in de controle", "Positions in the check")}</th></tr>{rows}</table>')
 
+    def others(self):
+        t = self.t
+        rows = ''
+        for name, winner, plies, walked, pieces in re.findall(r'^# (suicide|breakthrough): (White|Black) wins within (\d+) plies, (\d+) positions in the proof, databases up to (\d) pieces',
+                                                              (HERE / 'results.txt').read_text(), re.M):
+            game = {'suicide': t('Weggeefdammen', 'Suicide'), 'breakthrough': t('Doorbraak', 'Breakthrough')}[name]
+            who = t({'White': 'Wit', 'Black': 'Zwart'}[winner] + f' wint, binnen {plies} ply', f'{winner} wins, within {plies} plies')
+            rows += f'<tr><td>{game}</td><td>{who}</td><td>{self.number(int(walked))}</td><td>{pieces}</td></tr>'
+        return (f'<table class="tbl"><tr><th>{t("Spel", "Game")}</th><th>{t("Uitslag", "Result")}</th>'
+                f'<th>{t("Stellingen in het bewijs", "Positions in the proof")}</th><th>{t("Stukken in de databases", "Pieces in the databases")}</th></tr>{rows}</table>')
+
     def index(self):
         t = self.t
         pg = Page()
@@ -125,6 +136,15 @@ class Site:
               'gaat op 8×8 niet mee.</p>',
               '<p>On the <a href="../6x6_is_strongly_solved/index.html#games">6×6 board</a> Black wins, in 28 plies. That win does not '
               'carry over to 8×8.</p>'),
+            t('<h2 id="others">Weggeefdammen en doorbraak</h2><p>Twee andere spellen met dezelfde stukken en dezelfde beginstand zijn wel beslist:</p>',
+              '<h2 id="others">Suicide and breakthrough</h2><p>Two other games with the same pieces and the same start position do have a winner:</p>'),
+            self.others(),
+            t('<p class="note">Bij weggeefdammen wint wie geen zet of geen stukken meer heeft, bij doorbraak wie het eerst een dam '
+              'haalt. Doorbraak kan geen remise worden: schijven gaan alleen vooruit. Het aantal ply is weer dat van de langste variant in '
+              'het bewijs. Bij weggeefdammen wint wit met 21-17 en met 23-18; na de andere vijf zetten wint wit niet meer.</p>',
+              '<p class="note">In suicide the side without a move or without pieces wins, in breakthrough the side that makes the '
+              'first king. Breakthrough can not end in a draw: men only go forward. The number of plies is again that of the longest line '
+              'in the proof. In suicide White wins with 21-17 and with 23-18; after the other five moves White no longer wins.</p>'),
             t('<h2 id="rules">De regels</h2><p>Een stuk slaat diagonaal en ook recht, en slaan is verplicht, naar de zwaarste waarde. '
               'Twee regels van het Friese spel tellen mee in elke stelling:</p>'
               '<ul><li>een dam doet hooguit <strong>drie</strong> zetten achter elkaar zolang zijn kant nog een schijf heeft;</li>'

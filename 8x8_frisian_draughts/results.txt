@@ -8,3 +8,6 @@
 24-19 L 9-13 21672992 1587456 131
 22-18 L 9-13 23423779 1813254 133
 # White does not win: 46321319 positions in the check, 2518342 ends in the databases
+# suicide: White wins within 82 plies, 1499680 positions in the proof, databases up to 5 pieces
+# suicide, first moves: 21-17 and 23-18 win for White; 22-17, 22-18, 23-19, 24-19 and 24-20 do not
+# breakthrough: Black wins within 94 plies, 20087941 positions in the proof, databases up to 8 pieces

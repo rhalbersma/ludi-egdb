@@ -77,7 +77,9 @@ double const DIV = std::getenv("DIV") ? std::atof(std::getenv("DIV")) : 4.0;    
 double const EPS = std::getenv("EPS") ? std::atof(std::getenv("EPS")) : 0.25;
 bool const SUM = std::getenv("SUM") != nullptr;           // delta: the sum, instead of the largest one and the number of the others
 int KING = std::getenv("KING") ? std::atoi(std::getenv("KING")) : 5;                       // in half men
-// the side to move has no move (no pieces included): it wins in the giveaway game, else it loses
+// without a look at the moves: the side to move has no pieces, or the other side just made a king in breakthrough
+bool gone(Pos const& p) { return (p.m[p.stm] | p.k[p.stm]).empty() || (BREAKTHROUGH && !(p.k[0] | p.k[1]).empty()); }
+// the game has ended, by that or for want of a move: the side to move wins in the giveaway game, else it loses
 bool ended_for_attacker(Pos const& p) { return (p.stm == attacker) == GIVEAWAY; }
 struct Child { Pos p; Hk k; Val v; bool fixed; };
 
@@ -88,7 +90,7 @@ struct Thread {
         {
                 // the material after the captures that are due, one line of them
                 Pos q = p; std::vector<Move> n = ms;
-                for (int i = 0; i < 6 && !n.empty() && !n[0].captured.empty(); ++i) { q = n[0].next; if ((q.m[q.stm] | q.k[q.stm]).empty()) break; n = ludi_moves::moves(q); }
+                for (int i = 0; i < 6 && !n.empty() && !n[0].captured.empty(); ++i) { q = n[0].next; if (gone(q)) break; n = ludi_moves::moves(q); }
                 double const a = (material(q, attacker) - material(q, 1 - attacker)) / (GIVEAWAY ? -2.0 : 2.0);
                 double const total = (material(q, 0) + material(q, 1)) / 2.0;
                 double const f = std::exp(std::clamp(a * (1 + 6 / (total + 2)) / DIV * 2, -7.0, 7.0));
@@ -100,7 +102,7 @@ struct Thread {
         void look(Child& c)
         {
                 Pos const& p = c.p; c.fixed = false;
-                if ((p.m[p.stm] | p.k[p.stm]).empty()) { c.v = ended_for_attacker(p) ? WON : LOST; c.fixed = true; return; }
+                if (gone(p)) { c.v = ended_for_attacker(p) ? WON : LOST; c.fixed = true; return; }
                 if (int(p.occ().size()) <= n_db) {
                         ++hits;
                         int const w = wdl_of(probe(p));
@@ -178,14 +180,14 @@ struct Walk {
                 if (cs.empty()) { if (!ended_for_attacker(p)) { std::puts("BAD: the attacker has not won"); std::exit(1); } done[h] = 0; return 0; }
                 open.insert(h);
                 auto const value = [&](Pos const& c) -> int {                                                        // of a child: plies, or -1
-                        if ((c.m[c.stm] | c.k[c.stm]).empty()) return ended_for_attacker(c) ? 0 : -1;
+                        if (gone(c)) return ended_for_attacker(c) ? 0 : -1;
                         if (int(c.occ().size()) > n_db && ludi_moves::moves(c).empty()) return ended_for_attacker(c) ? 0 : -1;
                         if (int(c.occ().size()) <= n_db) { ++leaves; auto const v = probe(c); return (c.stm == attacker ? wdl_of(v) : -wdl_of(v)) == 2 ? int(shown_plies(plies(v))) : -1; }
                         return go(c);
                 };
                 if (any) {
                         for (int round = 0; round < 3 && r < 0; ++round) {
-                                for (auto const& c : cs) if (int(c.occ().size()) <= n_db) if (int const x = value(c); x >= 0 && (r < 0 || x + 1 < r)) r = x + 1;
+                                for (auto const& c : cs) if (int(c.occ().size()) <= n_db || gone(c) || ludi_moves::moves(c).empty()) if (int const x = value(c); x >= 0 && (r < 0 || x + 1 < r)) r = x + 1;
                                 if (r < 0) for (auto const& c : cs) if (done.contains(id(key(c)))) if (int const x = value(c); r < 0 || x + 1 < r) r = x + 1;
                                 if (r < 0) for (auto const& c : cs) { Val v; if (int(c.occ().size()) > n_db && look_up(key(c), v) && v.pn == 0) if (int const x = value(c); x >= 0) { r = x + 1; break; } }
                                 if (r < 0) { ++researched; t.path.clear(); if (round) for (auto const& c : cs) t.search(c, key(c), OO, OO); else if (t.again(p, k).pn != 0) { std::puts("BAD: not proven again"); std::exit(1); } }
@@ -248,7 +250,7 @@ int main(int argc, char** argv)
         std::vector<Pos> heap; std::mutex door; std::atomic<int> idle{ 0 }; auto const t0 = std::chrono::steady_clock::now(); auto const el = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
         // -1: a win for the attacker, 1: held for good, 0: to be looked into
         auto const known = [&](Pos const& c) {
-                if ((c.m[c.stm] | c.k[c.stm]).empty()) { ++n_ends; return ended_for_attacker(c) ? -1 : 1; }
+                if (gone(c)) { ++n_ends; return ended_for_attacker(c) ? -1 : 1; }
                 if (int(c.occ().size()) <= n_db) { ++n_db_ends; int const w = wdl_of(probe(c)); return (c.stm == attacker ? w : -w) == 2 ? -1 : 1; }
                 if (ludi_moves::moves(c).empty()) { ++n_ends; return ended_for_attacker(c) ? -1 : 1; }
                 return 0;
