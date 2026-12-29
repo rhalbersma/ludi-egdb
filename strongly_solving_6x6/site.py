@@ -148,16 +148,16 @@ class Site:
             game, regular, _, _, giveaway, _, _ = line.split()
             rows += f'<tr><td>{VARIANTS[game][0 if self.lang == "nl" else 1]}</td><td>{val(regular)}</td><td>{val(giveaway)}</td></tr>'
         return (t(
-            '<h2 id="games">Twintig spellen vanuit dezelfde beginstand</h2><p>De beginstand is ook opgelost voor acht andere '
-            'damspellen, en voor alle tien spellen als weggeefspel, waarin wint wie geen zet meer heeft:</p>',
-            '<h2 id="games">Twenty games from the same start position</h2><p>The start position is also solved for eight other '
-            'draughts games, and for all ten as a giveaway game, in which the side without a move wins:</p>')
+            '<h2 id="games">Twintig spellen vanuit dezelfde beginstand</h2><p>Acht andere damspellen zijn <strong>zwak '
+            'opgelost</strong>, en ook alle tien spellen als weggeefspel, waarin wint wie geen zet meer heeft:</p>',
+            '<h2 id="games">Twenty games from the same start position</h2><p>Eight other draughts games are <strong>weakly '
+            'solved</strong>, and so are all ten as a giveaway game, in which the side without a move wins:</p>')
             + f'<table class="tbl"><tr><th>{t("Spel", "Game")}</th><th>{t("Gewoon", "Regular")}</th><th>{t("Weggeven", "Giveaway")}</th></tr>{rows}</table>'
             + t('<p class="note"><span class="val v-win">W</span> = de partij die begint wint, <span class="val v-loss">L</span> = '
                 'zij verliest, <span class="val v-draw">D</span> = remise; het getal is het aantal ply tot het einde (bij weggeven is een winst even en een '
                 'verlies oneven: de winnaar heeft geen zet meer).</p>'
-                '<p>Internationaal dammen en checkers zijn sterk opgelost. De andere achttien spellen zijn <strong>zwak</strong> '
-                'opgelost: alleen de waarde van de beginstand is bewezen. Rein Halbersma vond alle twintig uitkomsten in oktober '
+                '<p>Internationaal dammen en checkers zijn sterk opgelost. De andere achttien spellen zijn <strong>zwak '
+                'opgelost</strong>: alleen de waarde van de beginstand is bewezen. Rein Halbersma vond alle twintig uitkomsten in oktober '
                 '2011 met alpha-beta, zonder databases en zonder rekening te houden met graph-history-interactie, en publiceerde '
                 'ze in 2017 op het <a href="https://damforum.nl/viewtopic.php?p=118055#p118055">World Draughts Forum</a>. '
                 'Jan-Jaap van Horssen <a href="van-horssen.html">bewees</a> de remises van internationaal dammen en checkers. Nu zijn ze '
@@ -167,8 +167,8 @@ class Site:
                 '<p class="note"><span class="val v-win">W</span> = the side that moves first wins, <span class="val v-loss">L</span> = '
                 'it loses, <span class="val v-draw">D</span> = a draw; the number is the number of plies to the end (in giveaway a win is even and a '
                 'loss odd: the winner has no move left).</p>'
-                '<p>International draughts and checkers are strongly solved. The other eighteen games are solved '
-                '<strong>weakly</strong>: only the value of the start position is proven. Rein Halbersma found all twenty results '
+                '<p>International draughts and checkers are strongly solved. The other eighteen games are '
+                '<strong>weakly solved</strong>: only the value of the start position is proven. Rein Halbersma found all twenty results '
                 'in October 2011 with alpha-beta, without databases and disregarding graph-history interaction, and published '
                 'them in 2017 on the <a href="https://damforum.nl/viewtopic.php?p=118055#p118055">World Draughts Forum</a>. '
                 'Jan-Jaap van Horssen <a href="van-horssen.html">proved</a> the draws of international draughts and checkers. Now all twenty are '
