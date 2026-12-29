@@ -8,7 +8,7 @@
 // Win, draw or loss without depths, in two bits per position. Included by tbgen.cpp, whose names it uses.
 //
 //   unknown   every move out of the material, if any, loses; a draw at the end
-//   draw      at least a draw: a move out draws. A move inside may still win it, but it is never lost
+//   at_least_draw  a move out draws. A move inside may still win it, but it is never lost
 //   loss, win certain
 //
 // The upper bit says that a position is decided, and the lower bit then that it is won, so a position is decided by setting bits:
@@ -29,7 +29,7 @@
 
 namespace twobit {
 
-enum Cell : std::uint8_t { unknown = 0, draw = 1, loss = 2, win = 3 };
+enum Cell : std::uint8_t { unknown = 0, at_least_draw = 1, loss = 2, win = 3 };
 
 inline constexpr std::uint64_t cells_per_word = 32;
 inline constexpr std::uint64_t low_bits = 0x5555555555555555;
@@ -127,7 +127,7 @@ void solve(Group const& g, Sink& sink, ExecutionPolicy const& policy)
                                         won = next == outcome::lost;
                                         drawn |= next == outcome::drawn;
                                 });
-                                Cell const c = !any ? (is_win(no_move_value()) ? win : loss) : won ? win : drawn ? draw : in ? unknown : loss;
+                                Cell const c = !any ? (is_win(no_move_value()) ? win : loss) : won ? win : drawn ? at_least_draw : in ? unknown : loss;
                                 words[(q - lo) / cells_per_word] |= std::uint64_t(c) << 2 * ((q - lo) % cells_per_word);
                                 if (c != unknown) ++work.pass0[c == loss ? 0 : c == win ? 1 : 2];
                         });
@@ -157,7 +157,7 @@ void solve(Group const& g, Sink& sink, ExecutionPolicy const& policy)
                         ludi_moves::for_each_predecessor_inside(g, p, at, men_inside(), [&](std::uint64_t u) {
                                 Cell const c = get(other.words, u);
                                 // with a capture the move taken back was not legal: pass 0 has decided it, as a draw if it is one
-                                if (c >= loss || (c == draw && ludi_moves::has_capture(other.at(u))) || decide(other.words, u, win) >= loss) return;
+                                if (c >= loss || (c == at_least_draw && ludi_moves::has_capture(other.at(u))) || decide(other.words, u, win) >= loss) return;
                                 auto const [w, w_at] = other.position(u);
                                 ludi_moves::for_each_predecessor_inside(g, w, w_at, men_inside(), [&](std::uint64_t v) {
                                         if (get(own.words, v) == unknown) lost_if_all_win(k, v, stack, work);
@@ -175,7 +175,7 @@ void solve(Group const& g, Sink& sink, ExecutionPolicy const& policy)
                                 auto const [p, at] = own.position(q);
                                 ludi_moves::for_each_predecessor_inside(g, p, at, men_inside(), [&](std::uint64_t u) {
                                         Cell const c = get(other.words, u);
-                                        if (c >= loss || (c == draw && ludi_moves::has_capture(other.at(u)))) return;
+                                        if (c >= loss || (c == at_least_draw && ludi_moves::has_capture(other.at(u)))) return;
                                         decide(other.words, u, win);
                                 });
                         }
