@@ -56,6 +56,20 @@ inline bool sync_file(std::FILE* f)
 #endif
 }
 
+// the file's data on disk and out of the system's cache, so that the next read comes from the disk; false where that
+// cannot be asked for (Windows, macOS)
+inline bool drop_from_cache([[maybe_unused]] std::string const& path)
+{
+#ifdef POSIX_FADV_DONTNEED
+        int const fd = ::open(path.c_str(), O_RDONLY);
+        if (fd < 0) return false;
+        bool const ok = full_sync(fd) && ::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) == 0;
+        return ::close(fd) == 0 && ok;
+#else
+        return false;
+#endif
+}
+
 inline bool durable_rename(std::string const& from, std::string const& to)
 {
 #ifdef _WIN32

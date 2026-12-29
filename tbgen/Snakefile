@@ -12,39 +12,44 @@
 # is named np-wp-bp-wm-bm (pieces, white pieces, black pieces, white men, black men, two digits each, e.g.
 # 12-06-06-03-03); inside, a tuple (wm, wk, bm, bk) with kings.
 #
-# Layout A, dtm. As Ronald's rtbgen and rtbver, two programs, here two jobs per material in one run, interleaved:
-#   gen_<m>    tbgen: m solved in memory, the materials m leads into read from their full files (one read per lookup),
-#              once their vers have passed; then m's two probe files and its full file, written once from the values in
+# Layout A, dtm (metric=dtz: dtz, see METRIC). As Ronald's rtbgen and rtbver, two programs, here two jobs per material in one run, interleaved:
+#   gen_<m>    tbgen: m solved in memory, the materials m leads into read from their dependency files (compressed, mapped),
+#              once their vers have passed; then m's two probe files and its dependency file, written once from the values in
 #              memory. No checks inside
 #   ver_<m>    tbver (a program of its own, config ver_engine; default: the engine's name with gen replaced by ver): m's
-#              full file, every position (the capture positions too) against its moves, read from the full files of
-#              the materials m leads into and from m's own; then the probe files against the full file at every
-#              position without a capture (.dtm the depth, .wdl the outcome). It runs once m's files exist, scheduled
-#              like any job, with the memory and threads of m's gen. full=0: the gens read the .dtm files (a capture
-#              position resolved through its captures) and ver rebuilds m from its .dtm file; ver=0 (only with full=0)
+#              dependency file, every position (the capture positions too) against its moves, read from the dependency files of
+#              the materials m leads into and from m's own; then the probe files against the dependency file at every
+#              position without a capture (.dtm the depth, .wdl the outcome). First every page of the files read against its
+#              checksum: a page gone bad since its own ver would give the gen and the ver the same wrong values. It runs once m's files exist, scheduled
+#              like any job, with the memory and threads of m's gen. dep=0: the gens read the .dtm files (a capture
+#              position resolved through its captures) and ver rebuilds m from its .dtm file; ver=0 (only with dep=0)
 #              skips it
+#   check      at the end: every probe file read back from the disk against its checksum
 # The tree of a store, dir=<data>/<rules>/<board> (e.g. data/international/6x6), flat:
-#   dtm/<name>.dtm                  the dtm of each side to move (0 a draw, else 1 + plies; the class from the parity)
+#   dtm/<name>.dtm                  the dtm of one side to move (1 + plies; the class from the parity)
 #   wdl/<name>.wdl                  the outcome of each side to move, from the same values
-#   full/<name>.full                intermediate (full=1): every position, the capture positions too, in the .dtm's
-#                                   format; removed (Snakemake temp) once m's ver and the gens and vers of every
+#   dep/<name>.dep                intermediate (dep=1): the depth of every position, the capture positions
+#                                   and the draws too, both sides to move; removed (Snakemake temp) once m's ver and the gens and vers of every
 #                                   material that reads it are done (--notemp keeps them)
 #   log/gen/<name>.log              the gen job's log, and <name>.stats (stats=0: not)
 #   log/ver/<name>.log, <name>.ok   the ver job's log, and its marker once the probe files passed
 #   log/gen/<name>.fail             a failed job: the date and time, the exit status and the last lines of its log;
 #   log/ver/<name>.fail             removed when the job runs again (`ls <dir>/log/*/*.fail` lists the failures)
 # A failed gen leaves no probe files (Snakemake removes them); a failed ver leaves them in place for inspection, and
-# the materials that read them are not built. Run with --keep-going to build every material that does not depend on
-# a failed one.
-# Both probe files are RePair grammars over 4 KiB pages (syzygy_layouts/); the positions whose side to move has a
-# capture are left out (the lookup takes the best of the captures). The full files are the files between the jobs: a
-# gen needs the full files of the materials its moves lead into and their vers' markers; a ver needs its material's
-# .dtm, .wdl and full file and the same inputs.
-# A finished material (full=1: its probe files there, its ver passed, and its full file gone, removed as temp or never
-# written, as in a store built with full=0) has no jobs: its files are the inputs of the others, as any source file. So
-# a finished store, whichever way it was built, has nothing to do. Only a material still to build that leads into it
-# needs its full file again; rule full_<m> (`<engine> full`, with EGDB_FULL=0) writes it then from the final files, as
-# temp, as the gen would have.
+# the materials that read them are not built. Run with --keep-going to build every material that does not depend on a
+# failed one. Both probe files are RePair grammars over 4 KiB pages (syzygy_layouts/); the positions whose side to
+# move has a capture are left out (the lookup takes the best of the captures), and the .dtm has no draws and one side
+# to move. The dependency files are the files between the jobs: a gen needs the dependency files of the materials its
+# moves lead into and their vers' markers; a ver needs its material's .dtm, .wdl and dependency file and the same
+# inputs. A finished material (dep=1: its probe files there and its ver passed) has no jobs: its files are the inputs
+# of the others, as any source file. So a finished store, whichever way it was built, has nothing to do. Only a
+# material still to build that leads into it needs its dependency file again; rule dep_<m> (`<engine> dep`, with
+# EGDB_DEP=0) writes it then from the final files, as temp, as the gen would have.
+#
+# Stop and resume: Ctrl-C (or SIGTERM to the process group) stops a run within moments; the same command goes on from
+# there, also with other cores or memory. A gen that solves its material whole in memory saves its state in
+# checkpoint/<name>.ckpt, and its next job goes on from it; the other jobs begin again. A long gen saves its state
+# every checkpoint=60 minutes too, against a power cut (0: on a stop only).
 #
 # Memory (synthesis 7.3): the engine's `configure` gives every material's need (plan_dir=<dir>: read from the
 # configure-<granularity>.tsv files a database project's configure step wrote there, else asked of the engine); each gen
@@ -56,17 +61,14 @@
 #
 # usage (from the root of the repo; pieces=6v6: at most 6 pieces a side, pieces=12: every material of up to 12 pieces):
 #   snakemake -s tbgen/Snakefile --cores 10 --keep-going --config engine=build/international-6x6-tbgen dir=data/international/6x6 pieces=6v6
-# The generic engine is the default; rounds=cell8|scan|frontier|rtb name an older loop.
-# policy=share (default): memory first, then cores. Every job claims its memory need; Snakemake runs as many side by
-# side as the budget and --cores allow. A job that claims the fraction f of the budget can have at most 1 / f jobs
-# of its size beside it, so it gets f of the cores as threads inside the job (at least 1): small materials run one per
-# core, a material that needs half the memory runs on half the cores, one that needs all of it on all of them. And the
-# critical path first: a material on the longest chain of the DAG (crit, crit_min below) runs on all cores whatever
-# its memory, since the run cannot finish before that chain does.
-# policy=auto: the largest materials (at least par_min positions; default 1 / (4 x
-# cores) of all the positions of the run, so only those at the end of the critical path) with std::execution::par on all
-# cores, alone; the rest seq on one core, as many side by side as --cores and the memory claims (--resources mem_mb=N)
-# allow. policy=fill: every job par, counted as one thread; policy=par or seq for all.
+# policy=auto (default): the cores first, then little memory. The large materials (at least par_min positions; default
+# 1 / (100 x cores) of the run) one at a time, each on all cores and with the whole budget, the start of the longest
+# chain first; the small ones on one core each, side by side. In 6v6 the large ones are nearly all the work, and with
+# one at a time only its inputs are in memory.
+# policy=share: the memory first. Every job claims its memory need; Snakemake runs as many side by side as the budget
+# and --cores allow, and a job that claims the fraction f of the budget gets f of the cores as threads (at least 1);
+# a material on the longest chain of the DAG (crit, crit_min below) runs on all cores whatever its memory.
+# policy=fill: every job par, counted as one thread; policy=par or seq for all.
 # stats=1 (the default; stats=0: none): a <name>.stats file per material in log/gen/ (positions per number of plies,
 # the longest win and loss with a position).
 
@@ -74,25 +76,36 @@ import os
 ENGINE = config.get('engine', 'build/international-6x6-tbgen')
 VER_ENGINE = config.get('ver_engine', os.path.join(os.path.dirname(ENGINE), os.path.basename(ENGINE).replace('gen', 'ver')))
 VER = str(config.get('ver', 1)) not in ('0', 'false', 'False')       # tbver after every gen
-# full=1 (default): the full files (see below). A gen builds only on verified files: it reads the full files of the
-# materials its moves lead into, once their vers have passed. full=0: the gens read the final .dtm files, resolving a
+# dep=1 (default): the dependency files (see below). A gen builds only on verified files: it reads the dependency
+# files of the
+# materials its moves lead into, once their vers have passed. dep=0: the gens read the final .dtm files, resolving a
 # capture position through its captures (much slower), and do not wait for the vers
-FULL = str(config.get('full', 1)) not in ('0', 'false', 'False')
-if FULL and not VER:
-    raise ValueError('full=1 builds only on verified full files: ver=0 needs full=0')
-os.environ['EGDB_FULL'] = '1' if FULL else '0'          # the engines' plan, build and tbver (the jobs inherit it)
+DEP = str(config.get('dep', 1)) not in ('0', 'false', 'False')
+if DEP and not VER:
+    raise ValueError('dep=1 builds only on verified dependency files: ver=0 needs dep=0')
+os.environ['EGDB_DEP'] = '1' if DEP else '0'          # the engines' plan, build and tbver (the jobs inherit it)
+if 'checkpoint' in config:
+    os.environ['EGDB_CHECKPOINT'] = str(config['checkpoint'])
 BASE = config.get('dir', 'data/international/6x6')   # <data>/<rules>/<board>
 # pieces=12: every material of at most 12 pieces; pieces=6v6: at most 6 pieces against at most 6 (a game that starts
 # with 6 men a side never leaves it). The engine's lists (plan, checkall) take the same word
 PIECES = str(config.get('pieces', 6))
 SIDES = sorted(map(int, PIECES.split('v')), reverse=True) if 'v' in PIECES else None
 N = sum(SIDES) if SIDES else int(PIECES)
-METRIC = 'dtm'                          # layout A: dtm (and the outcome from it); dtc and dtz have no probe files yet
-if str(config.get('metric', 'dtm')) != 'dtm':
-    raise ValueError(f"metric={config['metric']}: the probe files of layout A hold dtm only for now")
+# metric=dtm (default), or dtz: the distance to a capture or a man move, under the variant's K-move rule. A dtz store has its
+# own names (dtz/<name>.dtz, wdlk/<name>.wdlk, depk/<name>.depk, log/gen-dtz, log/ver-dtz), so both can be in one directory. Its
+# dependency files hold the outcomes only: a move out of a material ends the count. metric=dtc: the distance to a capture or a
+# promotion, likewise (dtc/<name>.dtc, wdlc/<name>.wdlc, depc/<name>.depc, log/gen-dtc, log/ver-dtc)
+METRIC = str(config.get('metric', 'dtm'))
+if METRIC not in ('dtm', 'dtc', 'dtz'):
+    raise ValueError(f'metric={METRIC}: dtm, dtc or dtz')
+KIND = {'dtm': {'depth': 'dtm', 'wdl': 'wdl', 'dep': 'dep'},
+        'dtc': {'depth': 'dtc', 'wdl': 'wdlc', 'dep': 'depc'},
+        'dtz': {'depth': 'dtz', 'wdl': 'wdlk', 'dep': 'depk'}}[METRIC]
+LOGS = '' if METRIC == 'dtm' else f'-{METRIC}'  # log/gen, log/ver and log/check
+OF = '' if METRIC == 'dtm' else f' {METRIC}'    # the last argument of the commands that take a store
 D = BASE
-POLICY = config.get('policy', 'share')  # share: threads by the share of the memory budget (see sched)
-ROUNDS = config.get('rounds', '')       # '' : the generic engine; cell8, scan, frontier, rtb: an older loop
+POLICY = config.get('policy', 'auto')   # auto: the large materials alone on all cores (see sched)
 BITS = str(config.get('bits', ''))      # the engine's cell: 8 (default; dtm needs it)
 ENGINE_OPTS = f'bits={BITS}' if BITS else ''
 SINK = config.get('sink', 'auto')          # the depth sink: auto (by the claim), groups (group files), bytes (8-bit, RAM), array (16-bit, RAM)
@@ -100,7 +113,7 @@ GRANULARITY = config.get('granularity', 'auto')  # auto: per material the coarse
 import subprocess
 THREADS = int(config.get('threads', 4))
 PAR_MIN = config.get('par_min')                # materials with at least this many positions build with policy=par on all cores
-STATS = 'stats' if str(config.get('stats', 1)) not in ('0', 'false', 'False') else ''   # stats=0: no .stats files
+STATS = 'stats' if str(config.get('stats', 1)) not in ('0', 'false', 'False') else 'nostats'   # stats=0: no .stats files
 
 
 # the board the engine was built for (default 6x6; see src/egdb_6x6.cpp) and its colour mirror (rotation, reflection or
@@ -170,22 +183,22 @@ def deps(m):
 
 
 def dtm_file(n):
-    return f'{D}/dtm/{n}.dtm'
+    return f'{D}/{KIND["depth"]}/{n}.{KIND["depth"]}'
 
 
 def wdl_file(n):
-    return f'{D}/wdl/{n}.wdl'
+    return f'{D}/{KIND["wdl"]}/{n}.{KIND["wdl"]}'
 
 
-def full_file(n):
-    return f'{D}/full/{n}.full'
+def dep_file(n):
+    return f'{D}/{KIND["dep"]}/{n}.{KIND["dep"]}'
 
 
 def inputs(m):
-    # full=1: the full files of the materials m leads into, and their vers' markers (a gen builds only on verified
-    # files). full=0: their .dtm files (each of those needed its own, so every material a lookup can reach is there)
-    if FULL:
-        return [full_file(name(d)) for d in deps(m)] + [ver_done(name(d)) for d in deps(m)]
+    # dep=1: the dependency files of the materials m leads into, and their vers' markers (a gen builds only on verified
+    # files). dep=0: their .dtm files (each of those needed its own, so every material a lookup can reach is there)
+    if DEP:
+        return [dep_file(name(d)) for d in deps(m)] + [ver_done(name(d)) for d in deps(m)]
     return [dtm_file(name(d)) for d in deps(m)]
 
 
@@ -201,8 +214,8 @@ MEM = memory_budget_mb(workflow, config)
 # fits, the finest, and check_budget reports it
 PLAN_DIR = config.get('plan_dir')     # a database project's configure step: configure-<granularity>.tsv there
 def _plan(g):
-    _f = os.path.join(PLAN_DIR, f'configure-{g}.tsv') if PLAN_DIR and not ENGINE_OPTS and not ROUNDS else None
-    _cmd = ['cat', _f] if _f and os.path.exists(_f) else [ENGINE, 'configure', PIECES, METRIC, g] + ENGINE_OPTS.split() + (['old'] if ROUNDS else [])
+    _f = os.path.join(PLAN_DIR, f'configure-{g}.tsv') if PLAN_DIR and not ENGINE_OPTS else None
+    _cmd = ['cat', _f] if _f and os.path.exists(_f) else [ENGINE, 'configure', PIECES, METRIC, g] + ENGINE_OPTS.split()
     return {k: v for k, v in load_plan(_cmd).items() if k in {name(m) for m in MATERIALS}}
 
 if GRANULARITY == 'auto':
@@ -222,7 +235,12 @@ else:
     PLAN = _plan(GRANULARITY)
     GRAN = {k: GRANULARITY for k in PLAN}
 DEPS = {name(m): [name(d) for d in deps(m)] for m in MATERIALS}
+# order=pieces (default): by number of pieces, so that the progress shows, the start of the longest chain first among the
+# materials of one number; a job of more pieces starts early only on cores that the fewer leave idle. order=chain: the
+# longest chain first throughout
 PRIO = priorities(PLAN, DEPS)
+if config.get('order', 'pieces') == 'pieces':
+    PRIO = {n: p + 1001 * (99 - int(n[:2])) for n, p in PRIO.items()}
 # the critical path (policy=share): a material through which a chain of at least crit (default 0.9) of the longest
 # chain passes, and of at least crit_min positions (default 1 / (100 cores) of the run: a smaller job is over before
 # its threads pay), runs on all cores. Snakemake has no notion of a critical path, only priorities: this is ours
@@ -242,12 +260,10 @@ wildcard_constraints:
 
 
 def par_min():
-    # by default 1 / (4 cores) of all the positions of the run: only the few largest materials, at the end of the
-    # critical path, run alone on all cores; everything else runs on one core, as many side by side as cores and
-    # memory claims allow
+    # by default 1 / (100 cores) of all the positions of the run: a smaller job is over before its threads pay
     if PAR_MIN is not None:
         return float(PAR_MIN)
-    return sum(PLAN[name(m)]['positions'] for m in MATERIALS) / (4 * workflow.cores)
+    return sum(PLAN[name(m)]['positions'] for m in MATERIALS) / (100 * workflow.cores)
 
 
 def sched(n):
@@ -262,17 +278,23 @@ def sched(n):
     if POLICY == 'fill':
         return 1, 'par'
     if POLICY == 'par' or (POLICY == 'auto' and PLAN[n]['positions'] >= par_min()):
-        return workflow.cores, 'par'
+        return workflow.cores, (f'threads={workflow.cores}' if workflow.cores > 1 else 'seq')
     return 1, 'seq'
 
 
+def claim(n):
+    # the memory a job claims: its need, or the whole budget if it runs alone (it then has room to write its files' tables
+    # side by side)
+    return MEM if sched(n)[0] == workflow.cores else claim_mb(PLAN[n], MEM)
+
+
 def ver_done(n):
-    return f'{D}/log/ver/{n}.ok'
+    return f'{D}/log/ver{LOGS}/{n}.ok'
 
 
 rule all:
     input: [dtm_file(name(m)) for m in MATERIALS] + [wdl_file(name(m)) for m in MATERIALS]
-           + ([ver_done(name(m)) for m in MATERIALS] if VER else [])
+           + ([ver_done(name(m)) for m in MATERIALS] + [f'{D}/log/check{LOGS}.ok'] if VER else [])
 
 
 # a job's command: its log written, and on failure a .fail file next to the log (removed first, so that only the
@@ -286,49 +308,65 @@ def logged(cmd, env=(), touch=''):
     run = f'"{sys.executable}" "{RUN_LOGGED}"'.replace('{', '{{').replace('}', '}}')
     return run + ' {log}' + ''.join(f' --env {e}' for e in env) + (f' --touch {touch}' if touch else '') + ' -- ' + cmd
 
+
+# at the end of a run: every probe file read back from the disk, against its checksum
+rule check:
+    input: [ver_done(name(m)) for m in MATERIALS]
+    output: f'{D}/log/check{LOGS}.ok'
+    log: f'{D}/log/check{LOGS}.log'
+    shell: logged('{ENGINE} check {D}{OF}', touch='{output}')
+
+
+# the dependency files that a stopped run left of materials that nothing needs any more
+onsuccess:
+    if not workflow.storage_settings.notemp:
+        for _x in MATERIALS:
+            if os.path.exists(dep_file(name(_x))):
+                os.remove(dep_file(name(_x)))
+
+
 # one gen rule and one ver rule per material: Snakemake (8.30) accepts only constant priorities, so each material gets
 # its own rules with its claim and its critical-path priority. A ver has its gen's priority, so that it runs as soon as
 # the probe files are there
 def finished(n):
-    # full=1: m's probe files there, its ver passed and its full file gone (see the header): no jobs. At parse time
-    return (FULL and os.path.exists(ver_done(n)) and os.path.exists(dtm_file(n)) and os.path.exists(wdl_file(n))
-            and not os.path.exists(full_file(n)))
+    # dep=1: m's probe files there and its ver passed (see the header): no jobs. At parse time
+    return DEP and all(map(os.path.exists, (ver_done(n), dtm_file(n), wdl_file(n))))
 
 
 for _m in MATERIALS:
     _n = name(_m)
     if finished(_n):
-        # its full file, from its final files and those of the materials it leads into (only when a material still to
-        # build needs it)
+        # its dependency file, from its final files and those of the materials it leads into (only when a material still to
+        # build needs it, and a stopped run did not leave it: ancient, as its age says nothing)
         rule:
-            name: f'full_{_n}'
-            input: [dtm_file(_n), wdl_file(_n), ver_done(_n)] + [dtm_file(name(d)) for d in deps(_m)]
-            output: temp(full_file(_n))
-            log: f'{D}/log/gen/{_n}.full.log'
-            resources: mem_mb=claim_mb(PLAN[_n], MEM)
+            name: f'dep_{_n}'
+            input: [ancient(f) for f in [dtm_file(_n), wdl_file(_n), ver_done(_n)] + [dtm_file(name(d)) for d in deps(_m)]]
+            output: temp(dep_file(_n))
+            log: f'{D}/log/gen{LOGS}/{_n}.dep.log'
+            resources: mem_mb=claim(_n)
             priority: PRIO[_n]
             threads: sched(_n)[0]
             params: m=args(_n), flat_mb=claim_mb(PLAN[_n], MEM) // 2       # the inputs decoded in memory: half the claim
-            shell: logged('{ENGINE} full {D} {params.m} threads={threads}', env=('EGDB_FULL=0', 'EGDB_FLAT_MB={params.flat_mb}'))
+            shell: logged('{ENGINE} dep {D} {params.m} threads={threads}{OF}', env=('EGDB_DEP=0', 'EGDB_FLAT_MB={params.flat_mb}'))
         continue
     rule:
         name: f'gen_{_n}'
         input: inputs(_m)
-        output: [dtm_file(_n), wdl_file(_n)] + ([temp(full_file(_n))] if FULL else [])
-        log: f'{D}/log/gen/{_n}.log'
-        resources: mem_mb=claim_mb(PLAN[_n], MEM)
+        output: [dtm_file(_n), wdl_file(_n)] + ([temp(dep_file(_n))] if DEP else [])
+        log: f'{D}/log/gen{LOGS}/{_n}.log'
+        resources: mem_mb=claim(_n)
         priority: PRIO[_n]
         threads: sched(_n)[0]
         params: m=args(_n), policy=sched(_n)[1], gran=GRAN[_n]
-        shell: logged('{ENGINE} build {D} {params.m} dtm {params.policy} {ROUNDS} {ENGINE_OPTS} {SINK} {STATS} {params.gran} mem={resources.mem_mb}')
+        shell: logged('{ENGINE} build {D} {params.m} {METRIC} {params.policy} {ENGINE_OPTS} {SINK} {STATS} {params.gran} mem={resources.mem_mb}')
     if VER:
         rule:
             name: f'ver_{_n}'
-            input: [dtm_file(_n), wdl_file(_n)] + ([full_file(_n)] if FULL else []) + inputs(_m)
+            input: [dtm_file(_n), wdl_file(_n)] + ([dep_file(_n)] if DEP else []) + inputs(_m)
             output: ver_done(_n)
-            log: f'{D}/log/ver/{_n}.log'
-            resources: mem_mb=claim_mb(PLAN[_n], MEM)
+            log: f'{D}/log/ver{LOGS}/{_n}.log'
+            resources: mem_mb=claim(_n)
             priority: PRIO[_n]
             threads: sched(_n)[0]
             params: m=args(_n), policy=sched(_n)[1]
-            shell: logged('{VER_ENGINE} {D} {params.m} {params.policy}', touch='{output}')
+            shell: logged('{VER_ENGINE} {D} {params.m} {params.policy}{OF}', touch='{output}')

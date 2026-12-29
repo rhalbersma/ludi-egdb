@@ -25,6 +25,9 @@ SITES = {
          'Dammen op het 6×6-bord is sterk opgelost: elke stelling tot en met 12 stukken, met de exacte afstand tot het '
          'einde. De beginstand is remise; de openingsboom tot 4 ply, de langste winst per aantal stukken en de '
          'geschiedenis van de oplossing.'),
+        ('../8x8_frisian_draughts/nl/', 'Fries dammen op 8×8 is remise',
+         'Fries dammen op het 8×8-bord is zwak opgelost: de waarde van de beginstand en van de zeven eerste zetten van wit, het '
+         'bewijs en de controle.'),
         ('../strategie_der_36_velden/', 'Strategie der 36 velden',
          'Herm Jan Brascamps reeks over het 6×6-bord (2016), hoofdstuk voor hoofdstuk nagerekend met exacte '
          'databases.'),
@@ -39,6 +42,9 @@ SITES = {
          'Draughts on the 6×6 board is strongly solved: every position up to 12 pieces, with the exact distance to the '
          'end. The start position is a draw; the opening tree to 4 plies, the longest win per number of pieces and the '
          'history of the solution.'),
+        ('8x8_frisian_draughts/', '8×8 Frisian Draughts Is a Draw',
+         'Frisian draughts on the 8×8 board is weakly solved: the value of the start position and of White\'s seven first '
+         'moves, the proof and the check.'),
         ('strategie_der_36_velden/', 'Strategie der 36 velden',
          'Herm Jan Brascamp\'s series on the 6×6 board (2016), checked chapter by chapter with exact databases.'),
         ('drie_tegen_een_is_gemeen/', 'Drie tegen één is gemeen',
@@ -52,14 +58,14 @@ SITES = {
 
 TEXT = {
     'nl': ('Eindspeldatabases voor het damspel',
-           'Exacte eindspeldatabases voor het internationale damspel en voor checkers, op borden van elke afmeting: elke '
+           'Exacte eindspeldatabases voor het internationale damspel, Fries dammen en checkers, op borden van elke afmeting: elke '
            'stelling is uitgerekend tot het einde van de partij, met de afstand in ply. Drie sites spelen klassieke '
-           'analyses na en een vierde verzamelt de oplossing van 6×6, met klikbare zetten en bij elke stelling de waarde en alle zetten.',
+           'analyses na, een vierde verzamelt de oplossing van 6×6 en een vijfde die van Fries dammen op 8×8, met klikbare zetten.',
            'De programma\'s, databases en rapporten', '../index.html', 'English'),
     'en': ('Endgame databases for draughts',
-           'Exact endgame databases for international draughts and for checkers, on boards of any size: every position is '
-           'computed to the end of the game, with the distance in plies. Three sites replay classic analyses and a fourth collects the solution of 6×6, with '
-           'clickable moves and for every position the value and all moves.',
+           'Exact endgame databases for international draughts, Frisian draughts and checkers, on boards of any size: every position is '
+           'computed to the end of the game, with the distance in plies. Three sites replay classic analyses, a fourth collects the solution of 6×6 and a fifth that of '
+           'Frisian draughts on 8×8, with clickable moves.',
            'The programs, databases and reports', 'nl/index.html', 'Nederlands'),
 }
 

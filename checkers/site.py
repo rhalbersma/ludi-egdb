@@ -6,9 +6,9 @@
 
 """Companion site (GitHub Pages) for the kings-only endgames of English checkers: 2 kings against 1 and
 3 kings against 2 on boards of every size, the blockades and the double-corner fortress. Every position is
-clickable; the values come from egdb_fast --serve --rules checkers.
+clickable; the values come from tbgen, or from the earlier egdb_fast.
 
-usage: site.py [--engine build/egdb_fast] [--out _site/checkers]
+usage: site.py [--engine tbgen|build/egdb_fast] [--out _site/checkers]
 """
 
 import argparse
@@ -21,7 +21,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / 'common'))
-from sitekit import CachedEngine, FastEngine, Page, esc, lang_link, menu, write_page   # noqa: E402
+from sitekit import CachedEngine, Page, board_engine, esc, lang_link, menu, write_page   # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 TITLE = {'nl': 'Checkers: 3 dammen tegen 2', 'en': 'Checkers: 3 kings against 2'}
@@ -242,7 +242,7 @@ class Site:
     def engine(self, w, h, corners, nw=3, nb=2):
         key = f'{h}x{w}' + ('' if corners == 'playable' else f' {corners}') + ('' if (nw, nb) == (3, 2) else f' {nw}-{nb}')
         if key not in self.engines:
-            self.engines[key] = FastEngine(self.exe, '--width', w, '--height', h, '--corners', corners, '--rules', 'checkers',
+            self.engines[key] = board_engine(self.exe, '--width', w, '--height', h, '--corners', corners, '--rules', 'checkers',
                                            '--white', nw, '--black', nb)
         return key, self.engines[key]
 
@@ -422,7 +422,7 @@ class Site:
 
     @staticmethod
     def longest_any(e, n):
-        """a 2-1 position with white to move and a win in n plies (egdb_fast reports none on a few boards of height 3)"""
+        """a 2-1 position with white to move and a win in n plies (for a board with none reported)"""
         from itertools import combinations
         name = {k: f'{chr(97 + f)}{r + 1}' for k, (f, r) in e.g['sq'].items()}
         for wk in combinations(sorted(name), 2):
@@ -443,14 +443,14 @@ class Site:
         body = [f'<h1>{esc(TITLE[self.lang])}</h1>', t('''
 <p>Eindspelen met alleen dammen in het Engelse damspel (<em>checkers</em>): korte dammen (één veld), slagplicht en
 vrije keuze tussen slagen. Op borden van elke afmeting, exact uitgerekend met
-<a href="https://github.com/rhalbersma/egdb-draughts/blob/main/src/egdb_fast.cpp"><code>egdb_fast</code></a>.
+<a href="https://github.com/rhalbersma/egdb-draughts/blob/main/tbgen/tbgen.cpp"><code>tbgen</code></a>.
 Waarden in ply voor de partij aan zet: W = winst, L = verlies, D = remise; zuiver speltheoretisch, zonder
 zettenregels. Borden heten breedte × hoogte, zoals ze getekend zijn. Elke stelling is klikbaar.</p>
 <p>De site heeft twee delen: eerst de tabellen, met de uitkomst op elk bord voor 2 tegen 1 en voor 3 tegen 2, en
 daarna de vallen die die uitkomsten verklaren, met een hoofdstuk per bord.</p>''', '''
 <p>Endgames with kings only in English checkers: short kings (one square), mandatory capture and free choice among
 captures. On boards of any size, computed exactly with
-<a href="https://github.com/rhalbersma/egdb-draughts/blob/main/src/egdb_fast.cpp"><code>egdb_fast</code></a>. Values in
+<a href="https://github.com/rhalbersma/egdb-draughts/blob/main/tbgen/tbgen.cpp"><code>tbgen</code></a>. Values in
 plies for the side to move: W = win, L = loss, D = draw; purely game-theoretic, without move-count rules. Every position
 is clickable. Boards are named width × height, as drawn.</p>
 <p>The site has two parts: first the tables, with the outcome on every board for 2 against 1 and for 3 against 2, and
@@ -1884,7 +1884,7 @@ only one of the two shuttle moves.</p>'''), fig1,
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--engine', default=str(ROOT / 'build' / 'egdb_fast'))
+    ap.add_argument('--engine', default='tbgen', help='tbgen (the default) or the path of egdb_fast')
     ap.add_argument('--out', default=str(ROOT / '_site' / 'checkers'))
     args = ap.parse_args()
     engines = {}

@@ -5,6 +5,9 @@ Herm Jan Brascamp, *Strategie der 36 velden* ("Strategy of the 36 squares",
 international draughts on the 6×6 board, systematically checked with exact databases. Every position was looked up or
 computed to the end of the game: win, draw or loss, with the distance to the end in plies (DTM).
 
+**International draughts on the 6×6 board is strongly solved:** the value of every legal position, up to the start
+position with 12 pieces, is known, with the exact distance to the end. The start position is a draw.
+
 Brascamp wrote "dit werkje" ("this little work"), as he calls it, in the autumn of 2016, without a computer. In the
 introduction he remarks: "A great advantage, of course, is that there is no draughts program for the 36-square board."
 His subject is endgames with superior material: "White's strategy is aimed at getting three kings while keeping the

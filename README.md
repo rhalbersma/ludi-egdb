@@ -11,10 +11,11 @@ The databases were used to check, extend and refine the results of the 1988 Dutc
 on three kings against one on boards of every size, whose results were all found by hand.
 This page collects the programs, the tables and the most interesting findings.
 
-> **Companion sites** with clickable diagrams: [Strategie der 36 velden](https://rhalbersma.github.io/egdb-draughts/strategie_der_36_velden/) ·
-> [6×6 Is Strongly Solved](https://rhalbersma.github.io/egdb-draughts/6x6_is_strongly_solved/) ·
-> [Drie tegen één is gemeen](https://rhalbersma.github.io/egdb-draughts/drie_tegen_een_is_gemeen/) ·
-> [English checkers 3 vs 2](https://rhalbersma.github.io/egdb-draughts/checkers/).
+> **Companion sites** with clickable diagrams: [Strategie der 36 velden](https://rhalbersma.github.io/ludi-egdb/strategie_der_36_velden/) ·
+> [6×6 Is Strongly Solved](https://rhalbersma.github.io/ludi-egdb/6x6_is_strongly_solved/) ·
+> [8×8 Frisian Draughts Is a Draw](https://rhalbersma.github.io/ludi-egdb/8x8_frisian_draughts/) ·
+> [Drie tegen één is gemeen](https://rhalbersma.github.io/ludi-egdb/drie_tegen_een_is_gemeen/) ·
+> [English checkers 3 vs 2](https://rhalbersma.github.io/ludi-egdb/checkers/).
 > The form of the analyses is taken from those by Wieger Wesselink on [10x10.org](https://10x10.org).
 >
 > **6×6 with men and kings**
@@ -23,10 +24,17 @@ This page collects the programs, the tables and the most interesting findings.
 > strongly solve the game: every position with at most 6 pieces per side, 63.8 billion in all, with its exact distance to
 > the end. The start position is a draw ([`opening_6x6.md`](strongly_solving_6x6/international/opening_6x6.md); the
 > longest win per number of pieces is in [`longest_wins_6x6.txt`](strongly_solving_6x6/international/longest_wins_6x6.txt);
-> the code is in [`strongly_solving_6x6/`](strongly_solving_6x6/)). The databases also check every diagram and
+> the code is in [`strongly_solving_6x6/`](strongly_solving_6x6/)). Eight other draughts games and all ten
+> giveaway games are weakly solved ([`variants_6x6.txt`](strongly_solving_6x6/variants/variants_6x6.txt)), and all ten
+> breakthrough games strongly ([`breakthrough_6x6.txt`](strongly_solving_6x6/variants/breakthrough_6x6.txt)). The databases also check every diagram and
 > variation of Herm Jan Brascamp's *Strategie der 36 velden* (2016). The companion site follows the chapters of the
 > book with clickable moves and the database value of every position; the full report (Dutch) is
 > [`strategie_der_36_velden/RAPPORT.md`](strategie_der_36_velden/RAPPORT.md).
+>
+> **8×8 Frisian draughts**
+>
+> The start position is a draw, weakly solved by proof-number search above databases up to 5 pieces, and checked apart from
+> the search: [`8x8_frisian_draughts/`](8x8_frisian_draughts/). In the same way White wins the suicide game, and Black wins breakthrough.
 
 * [Programs](#programs)
 * [Conventions](#conventions)
@@ -617,7 +625,7 @@ python3 strategie_der_36_velden/check.py build/egdb_6x6 --store data/units
 ```
 
 ```bash
-python3 strategie_der_36_velden/site.py build/egdb_6x6 --store data/units
+python3 strategie_der_36_velden/site.py build/egdb_6x6 --store data/units   # or tbgen and its store
 ```
 
 ```bash

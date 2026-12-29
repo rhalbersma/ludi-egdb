@@ -13,7 +13,7 @@ longest win, coloured by the fortress test. A position is quiet when nobody can 
 black to move cannot create a fork (a move after which white has no such move). Exact on small boards, a random sample
 of 3000 quiet positions on the others. Resumable: boards already in the file are skipped.
 
-usage: longest32.py [path/to/egdb_fast]
+usage: longest32.py [tbgen|path/to/egdb_fast]
 """
 
 import gzip
@@ -26,9 +26,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'common'))
-from sitekit import CachedEngine, FastEngine   # noqa: E402
+from sitekit import CachedEngine, board_engine   # noqa: E402
 
-EXE = sys.argv[1] if len(sys.argv) > 1 else str(HERE.parent / 'build' / 'egdb_fast')
+EXE = sys.argv[1] if len(sys.argv) > 1 else 'tbgen'   # or the path of egdb_fast
 OUT = HERE / 'longest32.json.gz'
 HEIGHTS, EXTRA = range(3, 12), range(11)       # a row per height H, a column per W - H
 SAMPLE, EXACT = 3000, 150000
@@ -218,7 +218,7 @@ def pair_longest(e):
 
 
 class dict_engine:
-    """FastEngine e seen from another start position, for CachedEngine.entry"""
+    """engine e seen from another start position, for CachedEngine.entry"""
     def __init__(self, e, longest):
         self.e, self.g, self.longest = e, e.g, longest
 
@@ -304,7 +304,7 @@ def main():
                     continue
                 if w * h // 2 + (w * h % 2 and corners == 'playable') < 6:
                     continue                       # no room for 5 kings and a move
-                e = FastEngine(EXE, '--width', w, '--height', h, '--corners', corners, '--rules', 'checkers',
+                e = board_engine(EXE, '--width', w, '--height', h, '--corners', corners, '--rules', 'checkers',
                                '--white', 3, '--black', 2)
                 if key in data:                    # stored before: add what is missing
                     if 'fortress' not in data[key]:
@@ -317,7 +317,7 @@ def main():
                     OUT.write_bytes(gzip.compress(json.dumps(data, separators=(',', ':'), sort_keys=True).encode(), mtime=0))
                     print(key, 'parity', data[key]['parity'], flush=True)
                     continue
-                if not e.longest:                  # egdb_fast reports none on a few small boards: search them all
+                if not e.longest:                  # none reported: search them all
                     e.longest = longest_any(e)
                 v = e.analyse(e.longest)[0] if e.longest else 'D'
                 entry = CachedEngine.entry(e, int(v[1:])) if v[0] == 'W' else {'g': e.g, 'longest': None, 'analyses': {}}

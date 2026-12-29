@@ -10,21 +10,21 @@ losing material at once, the white kings anywhere; per double corner and per par
 all kings, which never changes without a capture) the number of positions and of positions won for white (and lost for
 white). White breaks the fortress at a parity when one of those set-ups wins. Exact.
 
-usage: fortress21.py out.json [path/to/egdb_fast]
+usage: fortress21.py out.json [tbgen|path/to/egdb_fast]
 """
 import json
 import sys
 from itertools import combinations
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'common'))
-from sitekit import FastEngine
+from sitekit import board_engine
 from longest32 import double_corners
 
-EXE = sys.argv[2] if len(sys.argv) > 2 else str(Path(__file__).resolve().parent.parent / 'build' / 'egdb_fast')
+EXE = sys.argv[2] if len(sys.argv) > 2 else 'tbgen'   # or the path of egdb_fast
 
 
 def board(w, h, corners):
-    e = FastEngine(EXE, '--width', w, '--height', h, '--corners', corners, '--rules', 'checkers', '--white', 2, '--black', 1)
+    e = board_engine(EXE, '--width', w, '--height', h, '--corners', corners, '--rules', 'checkers', '--white', 2, '--black', 1)
     sq = {n: tuple(fr) for n, fr in e.g['sq'].items()}
     at = {fr: n for n, fr in sq.items()}
     nb = {n: [at[(f + df, r + dr)] for df in (-1, 1) for dr in (-1, 1) if (f + df, r + dr) in at] for n, (f, r) in sq.items()}

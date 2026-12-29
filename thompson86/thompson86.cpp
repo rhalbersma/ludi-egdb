@@ -21,8 +21,8 @@
 //   dtz   the end, or a capture or man move (a zeroing move of the 25-move rule) that keeps the win
 // A goal move by either side ends the count: a White win can end with Black's forced capture (an even number of plies).
 //
-// Materials. A material is named wp-bp-wm-bm (white pieces, black pieces, white men, black men, two digits each, as
-// in egdb_6x6's material mode); every material with a piece on each side is built once, into files of its own,
+// Materials. A material is named wp-bp-wm-bm (white pieces, black pieces, white men, black men, two digits each,
+// as tbgen's materials); every material with a piece on each side is built once, into files of its own,
 // 6x6/np/wp-bp/wm-bm-d<m|c|z>W-wtm and so on. Its index: per colour and type the colex rank over the squares where such a
 // piece may stand (15 for men, 18 for kings),
 //   index = ((rank_wm * C(15, bm) + rank_bm) * C(18, wp - wm) + rank_wk) * C(18, bp - bm) + rank_bk
@@ -33,7 +33,7 @@
 // a DAG through captures and promotions, which Snakemake builds in order (thompson86/Snakefile).
 //
 // Groups. The positions of a material are solved group by group, each group after every group its moves can leave to:
-//   1986 style   a group is one slice of egdb_6x6 (a placement of the men and the numbers of kings), in order of
+//   1986 style   a group is one slice (a placement of the men and the numbers of kings), in order of
 //                distance of the men to promotion; only king moves without capture stay inside
 //   1996 style   a group is a wave: every slice of the material (for dtz: every slice with the same distance, since
 //                a man move ends the count there); king moves and man moves without capture or
@@ -66,20 +66,18 @@
 //        thompson86 plan n <metric> <style> [granularity]       per material with at most n pieces: slots, positions,
 //                                                               groups, the largest group, and the MB needed at rung 0
 //                                                               (array) and rung 1 (group files), tab-separated
-//        thompson86 checkall <dir> n <metric> [threads]         every material of at most n pieces against egdb_6x6 (built in
-//                                                               memory): dtm exactly, dtc / dtz their wins and losses,
-//                                                               and every value of both files recomputed from its
-//                                                               successors
+//        thompson86 checkall <dir> n <metric> [threads]         every value of both files of every material of at most n pieces
+//                                                               recomputed from its successors (against another program's
+//                                                               values: tbgen cmp86)
 //        thompson86 order <dir_dtz> <dir_dtc> <dir_dtm> n       dtz <= dtc <= dtm for every White-to-move win and every
 //                                                               Black-to-move loss
 //        thompson86 size wp bp wm bm                            the number of slots of a material
 // metric: dtm, dtc, dtz; style: 86, 96
 
-#define main egdb_6x6_main
-#include "../src/egdb_6x6.cpp"
-#undef main
-
+#include "../src/old_moves.hpp"
+#define EGDB_ONE_ORDER                  // both tables in one order, unlike tbgen's
 #include "../src/materials_6x6.hpp"
+#include "../src/old_group_moves.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -525,26 +523,19 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
 
 // ---------------------------------------------------------------- checks
 
-// dtm: every value equals egdb_6x6's DTM, both sides to move; dtc, dtz: the wins and losses equal egdb_6x6's, and every
-// White-to-move value equals the value recomputed from its successors
-bool check_all(std::string const& dir, int n, int threads)
+// every value equals the value recomputed from its successors, and the bit files agree with it. `tbgen cmp86` compares the
+// values with those of tbgen, whose moves are Ludi-dctl's
+bool check_all(std::string const& dir, int n)
 {
         g_dir = dir;
-        build(n, threads, n);                                   // egdb_6x6, once for every material
         bool ok = true;
         std::uint64_t total = 0;
         for (Material const c : materials_up_to(n)) {
-                std::uint64_t checked = 0, bad_w = 0, bad_b = 0, bad_s = 0, bad_bit = 0;
+                std::uint64_t checked = 0, bad_s = 0, bad_bit = 0;
                 for (auto const& g : loaded_groups_of(c))
                         for (std::uint64_t i = 0; i < g.P; ++i) {
                                 Pos const pw = g.pos(i, 0), pb = g.pos(i, 1);
-                                std::uint16_t const v = lookup(pw), u = lookup(pb);
-                                bool const win = v != DRAW && (v & 1), loss = u != DRAW && !(u & 1);
                                 int const got = lookup_wtm(pw), got_b = lookup_btm_lost(pb);
-                                bool const w_ok = g_metric == Metric::dtm ? got == (win ? int(v) : 0) : (got != 0) == win;
-                                bool const b_ok = g_metric == Metric::dtm ? got_b == (loss ? int(u) : -1) : (got_b >= 0) == loss;
-                                if (!w_ok && bad_w++ < 3) std::cerr << "W " << fen_of(pw) << " got " << got << " oracle " << show(v) << std::endl;
-                                if (!b_ok && bad_b++ < 3) std::cerr << "B " << fen_of(pb) << " got " << got_b << " oracle " << show(u) << std::endl;
                                 if (wtm_won(pw) != (got != 0) || btm_lost(pb) != (got_b >= 0)) ++bad_bit;
                                 int const sv = wtm_from_successors(pw), sb = btm_lost_from_successors(pb);
                                 if (sv != got && bad_s++ < 3) std::cerr << "S " << fen_of(pw) << " stored " << got << " from successors " << sv << std::endl;
@@ -552,10 +543,9 @@ bool check_all(std::string const& dir, int n, int threads)
                                 checked += 2;
                         }
                 total += checked;
-                std::cout << "check " << c.name() << " " << metric_name() << ": " << checked << " positions, " << bad_w << " / "
-                          << bad_b << " differences from egdb_6x6 (White / Black to move), " << bad_s
+                std::cout << "check " << c.name() << " " << metric_name() << ": " << checked << " positions, " << bad_s
                           << " differences from the successors, " << bad_bit << " in the bit files" << std::endl;
-                ok = ok && bad_w == 0 && bad_b == 0 && bad_s == 0 && bad_bit == 0;
+                ok = ok && bad_s == 0 && bad_bit == 0;
         }
         std::cout << total << " positions; " << (ok ? "all materials check out" : "DIFFERENCES") << std::endl;
         return ok;
@@ -621,7 +611,7 @@ int main(int argc, char* argv[])
                 return 0;
         }
         if ((a.size() == 2 || a.size() == 3) && a[0] == "bench") {   // what the rules cost per position
-                run_bench(std::stoi(a[1]), a.size() == 3 ? std::stoi(a[2]) : 2000);
+                run_bench(std::stoi(a[1]), a.size() == 3 ? std::stoi(a[2]) : 2000, [](Pos const& p) { return moves(p); });
                 return 0;
         }
         if ((a.size() == 4 || a.size() == 5) && a[0] == "plan" && parse_metric(a[2]) && (a[3] == "86" || a[3] == "96")) {
@@ -648,7 +638,7 @@ int main(int argc, char* argv[])
                 return ok ? 0 : 1;
         }
         if ((a.size() == 4 || a.size() == 5) && a[0] == "checkall" && parse_metric(a[3]))
-                return check_all(a[1], std::stoi(a[2]), a.size() == 5 ? std::stoi(a[4]) : 4) ? 0 : 1;
+                return check_all(a[1], std::stoi(a[2])) ? 0 : 1;
         if (a.size() == 5 && a[0] == "order") return check_order(a[1], a[2], a[3], std::stoi(a[4])) ? 0 : 1;
         if (a.size() == 5 && a[0] == "size") { std::cout << MatIndex(mat_at(1)).size << std::endl; return 0; }
         std::cerr << "usage: thompson86 build <dir> wp bp wm bm dtm|dtc|dtz 86|96 [groups|array|auto] [seq|par] [material|tempi|configuration] [mem=MB] | bench n [samples] | tempi n | plan n dtm|dtc|dtz 86|96 [granularity] | checkall <dir> n dtm|dtc|dtz [threads]"

@@ -19,6 +19,9 @@
 // value by walking down the symbol's rules.
 
 #include "layout.hpp"
+#include <utility>
+#include <numeric>
+#include <cstdint>
 #include <xstd/ints/memory.hpp>      // align_up
 #include "../src/crc32c.hpp"
 #include "../src/mapped_file.hpp"
@@ -1004,8 +1007,17 @@ Packed build(Source const& S, std::string const& variant)
                 lines.push_back(cur);
                 cur = Line{};
         };
+        // per symbol its Huffman code and the code's length (0: none)
+        std::vector<std::uint32_t> code_length;
+        std::vector<std::uint64_t> code;
+        if constexpr (L::W == 0) {
+                for (unsigned s = 0; s < g.len.size(); ++s) {
+                        code_length.push_back(S.h.has_code(s) ? std::uint32_t(S.h.length(s)) : 0);
+                        code.push_back(code_length[s] != 0 ? S.h.code(s, int(code_length[s])) : 0);
+                }
+        }
         auto const put = [&](unsigned s) {
-                std::uint32_t const bits = L::W ? std::uint32_t(L::W) : std::uint32_t(S.h.length(s));
+                std::uint32_t const bits = L::W ? std::uint32_t(L::W) : code_length[s];
                 bool const full = L::W ? cur.n == L::CODES : cur.bits + bits > 8 * L::C;
                 if (cur.n != 0 && (full || std::size_t(cur.pos) + g.len[s] > L::LINE_CAP)) close();
                 if (g.len[s] > L::LINE_CAP) { std::fprintf(stderr, "a symbol of %u positions does not fit a line\n", g.len[s]); std::exit(1); }
@@ -1016,9 +1028,18 @@ Packed build(Source const& S, std::string const& variant)
                         w = std::uint16_t(w | s << (at % 8));
                         std::memcpy(cur.b.data() + at / 8, &w, 2);
                 } else {
-                        std::uint64_t const cw = S.h.code(s, int(bits));
-                        for (std::uint32_t k = 0; k < bits; ++k)
-                                if (cw >> (bits - 1 - k) & 1) cur.b[(cur.bits + k) / 8] |= std::uint8_t(0x80u >> ((cur.bits + k) % 8));
+                        // the code's bits, the first the highest of its byte: into the 64 bits at its first word, the rest
+                        // into the next
+                        std::uint64_t const cw = code[s];
+                        std::uint32_t const at = cur.bits / 64, used = cur.bits % 64, room = 64 - used;
+                        auto const add = [&](std::uint32_t word, std::uint64_t v) {
+                                std::uint64_t w;
+                                std::memcpy(&w, cur.b.data() + 8 * word, 8);
+                                w |= std::endian::native == std::endian::little ? std::byteswap(v) : v;
+                                std::memcpy(cur.b.data() + 8 * word, &w, 8);
+                        };
+                        if (bits <= room) add(at, cw << (room - bits));
+                        else { add(at, cw >> (bits - room)); add(at + 1, cw << (64 - (bits - room))); }
                 }
                 cur.bits += bits; cur.pos += g.len[s]; ++cur.n;
                 ++st.symbols;
@@ -1029,7 +1050,7 @@ Packed build(Source const& S, std::string const& variant)
                 while (!stack.empty()) {
                         unsigned const s = stack.back();
                         stack.pop_back();
-                        bool const coded = L::W != 0 || S.h.has_code(s);       // b: a symbol that occurs only inside others has no Huffman code
+                        bool const coded = L::W != 0 || code_length[s] != 0;       // b: a symbol that occurs only inside others has no Huffman code
                         if (!coded && g.len[s] == 1) { std::fprintf(stderr, "%s: a value without a Huffman code\n", S.id().c_str()); std::exit(1); }
                         if (coded) {
                                 put(s);
@@ -1222,85 +1243,129 @@ inline bool open_table(std::string const& prefix, Table& T, std::string* why = n
 // ---- every value in order, read through the page headers (the sequential check); false on an inconsistency
 
 // sink(values, n, first index) is called per page and returns false to stop
+class Decoder {
+        Table const& T;
+        // what each symbol stands for, one after the other: the symbols of at most SHORT positions (longer ones are taken apart)
+        static constexpr std::size_t SHORT = 256;
+        std::vector<std::uint32_t> at_;
+        std::vector<std::uint8_t> text_;
+        std::size_t fixed_hdr_;
+
+        std::uint8_t* expand(unsigned s, std::uint8_t* out, std::uint8_t const* end) const
+        {
+                std::size_t const n = T.len[s];
+                if (n > std::size_t(end - out)) return nullptr;
+                if (n <= SHORT) return std::copy_n(text_.data() + at_[s], n, out);
+                std::uint8_t* const mid = expand(T.left[s], out, end);
+                return mid ? expand(T.right[s], mid, end) : nullptr;
+        }
+
+public:
+        explicit Decoder(Table const& t) : T(t)
+        {
+                std::size_t const lines = 4096 / T.C;
+                fixed_hdr_ = T.H == Header::counts16 ? header_lines(lines, T.C, 2, 2) : T.H == Header::counts24 ? header_lines(lines, T.C, 3, 2) : header_lines(lines, T.C, 4, 4);
+                std::vector<unsigned> order(T.g.len.size());
+                std::iota(order.begin(), order.end(), 0u);
+                std::ranges::stable_sort(order, {}, [&](unsigned s) { return T.len[s]; });     // a symbol after its parts
+                at_.resize(order.size());
+                for (unsigned const s : order) {
+                        if (T.len[s] == 0) continue;
+                        if (T.len[s] > SHORT) break;
+                        at_[s] = std::uint32_t(text_.size());
+                        if (T.len[s] == 1) { text_.push_back(T.val[s]); continue; }
+                        text_.resize(text_.size() + T.len[s]);
+                        auto const right = std::copy_n(text_.begin() + at_[T.left[s]], T.len[T.left[s]], text_.begin() + at_[s]);
+                        std::copy_n(text_.begin() + at_[T.right[s]], T.len[T.right[s]], right);
+                }
+        }
+
+        std::uint64_t begin(std::uint32_t b) const { return b < T.num_pages ? std::uint64_t(T.pri[b]) : T.positions; }  // the first position of page b
+
+        // whether page b has the CRC32C written in it, at the end of its header (computed with those 4 bytes zero)
+        bool sound(std::uint32_t b) const
+        {
+                std::uint8_t const* const page = T.dat + std::size_t(b) * 4096;
+                std::size_t const end = (T.H == Header::eliasfano ? page[0] : fixed_hdr_) * T.C;
+                if (end < 4 || end > 4096) return false;
+                std::uint32_t stored;
+                std::memcpy(&stored, page + end - 4, 4);
+                std::array<std::uint8_t, 4> const zeros{};
+                return crc32c(page + end, 4096 - end, crc32c(zeros.data(), 4, crc32c(page, end - 4))) == stored;
+        }
+
+        // the values of the positions of page b to out, one after the other
+        bool page(std::uint32_t b, std::uint8_t* out, std::string* why = nullptr) const
+        {
+                auto const fail = [&](char const* m) { if (why) *why = m; return false; };
+                std::uint8_t const* const page = T.dat + std::size_t(b) * 4096;
+                if (begin(b + 1) < begin(b)) return fail("pri not increasing");
+                std::size_t const total = begin(b + 1) - begin(b);
+                std::size_t hdr = fixed_hdr_;
+                std::vector<std::size_t> starts;                        // of each line, then the total
+                if (T.H == Header::counts16) {
+                        for (std::size_t j = 0, p = 0; p < total; ++j) { std::uint16_t c; std::memcpy(&c, page + 2 * j, 2); starts.push_back(p); p += std::size_t(c) + 1; }
+                } else if (T.H == Header::counts24) {
+                        for (std::size_t j = 0, p = 0; p < total; ++j) { std::uint32_t c = 0; std::memcpy(&c, page + 3 * j, 3); starts.push_back(p); p += std::size_t(c) + 1; }
+                } else if (T.H == Header::totals32) {
+                        for (std::size_t j = 0; j < 60; ++j) { std::uint32_t c; std::memcpy(&c, page + 4 * j, 4); if (c == 0x7fffffffu) break; starts.push_back(c); }
+                } else {
+                        hdr = page[0];
+                        unsigned const Lb = page[1], n = page[2];
+                        std::uint8_t const* const low = page + 3;
+                        std::uint8_t const* const up = low + (std::size_t(n) * Lb + 7) / 8;
+                        for (std::size_t i = 0, bit = 0; i < n; ++bit) {
+                                if (!(up[bit / 8] >> (bit % 8) & 1)) continue;
+                                std::uint64_t x; std::memcpy(&x, low + i * Lb / 8, 8);
+                                starts.push_back(((bit - i) << Lb) | (std::uint32_t(x >> (i * Lb % 8)) & ((std::uint32_t(1) << Lb) - 1)));
+                                ++i;
+                        }
+                }
+                starts.push_back(total);
+                if (!sound(b)) return fail("page CRC");
+                std::vector<std::uint8_t> bits(T.C + 16, std::uint8_t(0));     // a line, zeros after it
+                for (std::size_t j = 0; j + 1 < starts.size(); ++j) {
+                        if (starts[j + 1] <= starts[j] || starts[j + 1] > total) return fail("line starts not increasing");
+                        std::uint8_t const* const line = page + (hdr + j) * T.C;
+                        std::uint8_t* to = out + starts[j];
+                        std::uint8_t* const end = out + starts[j + 1];
+                        if (T.W) {
+                                unsigned const n = line[T.C - 1];
+                                for (unsigned k = 0; k < n && to; ++k) {
+                                        std::uint16_t w; std::memcpy(&w, line + std::size_t(T.W) * k / 8, 2);
+                                        to = expand(unsigned(w >> (T.W * k % 8)) & ((1u << T.W) - 1), to, end);
+                                }
+                        } else {
+                                std::memcpy(bits.data(), line, T.C);
+                                for (std::size_t bit = 0; to && to < end && bit < 8 * T.C;) {
+                                        std::uint64_t code = 0;         // the 64 bits from here on, the first one on top
+                                        for (std::size_t k = 0; k < 8; ++k) code = code << 8 | bits[bit / 8 + k];
+                                        if (bit % 8 != 0) code = code << (bit % 8) | bits[bit / 8 + 8] >> (8 - bit % 8);
+                                        unsigned l = T.min_len;
+                                        while (code < T.hbase[l]) ++l;
+                                        to = expand(unsigned(T.hoffset[l]) + unsigned((code - T.hbase[l]) >> (64 - l)), to, end);
+                                        bit += l;
+                                }
+                        }
+                        if (to != end) return fail("a line does not hold the positions its header says");
+                }
+                return true;
+        }
+};
+
 template<class Sink>
 bool decode_pages(Table const& T, Sink sink, std::string* why = nullptr)
 {
-        auto const fail = [&](std::string const& m) { if (why) *why = m; return false; };
+        Decoder const decode(T);
         std::vector<std::uint8_t> out;
-        std::size_t done = 0;
-        std::size_t const lines = 4096 / T.C;
-        std::size_t const fixed_hdr = T.H == Header::counts16 ? header_lines(lines, T.C, 2, 2) : T.H == Header::counts24 ? header_lines(lines, T.C, 3, 2) : header_lines(lines, T.C, 4, 4);
-        std::vector<unsigned> stack;
-        auto const expand = [&](unsigned s0) {
-                stack.push_back(s0);
-                while (!stack.empty()) {
-                        unsigned const s = stack.back();
-                        stack.pop_back();
-                        if (T.len[s] == 1) { out.push_back(T.val[s]); continue; }
-                        stack.push_back(T.right[s]); stack.push_back(T.left[s]);
-                }
-        };
-        {
-                for (std::uint32_t b = 0; b < T.num_pages; ++b) {
-                        std::uint8_t const* const page = T.dat + std::size_t(b) * 4096;
-                        std::size_t const total = (b + 1 < T.num_pages ? T.pri[b + 1] : T.positions) - T.pri[b];
-                        if (done != T.pri[b]) return fail("pri disagrees with the pages before it");
-                        std::size_t hdr = fixed_hdr;
-                        std::vector<std::size_t> starts;                // of each line, then the total
-                        if (T.H == Header::counts16) {
-                                for (std::size_t j = 0, p = 0; p < total; ++j) { std::uint16_t c; std::memcpy(&c, page + 2 * j, 2); starts.push_back(p); p += std::size_t(c) + 1; }
-                        } else if (T.H == Header::counts24) {
-                                for (std::size_t j = 0, p = 0; p < total; ++j) { std::uint32_t c = 0; std::memcpy(&c, page + 3 * j, 3); starts.push_back(p); p += std::size_t(c) + 1; }
-                        } else if (T.H == Header::totals32) {
-                                for (std::size_t j = 0; j < 60; ++j) { std::uint32_t c; std::memcpy(&c, page + 4 * j, 4); if (c == 0x7fffffffu) break; starts.push_back(c); }
-                        } else {
-                                hdr = page[0];
-                                unsigned const Lb = page[1], n = page[2];
-                                std::uint8_t const* const low = page + 3;
-                                std::uint8_t const* const up = low + (std::size_t(n) * Lb + 7) / 8;
-                                for (std::size_t i = 0, bit = 0; i < n; ++bit) {
-                                        if (!(up[bit / 8] >> (bit % 8) & 1)) continue;
-                                        std::uint64_t x; std::memcpy(&x, low + i * Lb / 8, 8);
-                                        starts.push_back(((bit - i) << Lb) | (std::uint32_t(x >> (i * Lb % 8)) & ((std::uint32_t(1) << Lb) - 1)));
-                                        ++i;
-                                }
-                        }
-                        starts.push_back(total);
-                        std::uint32_t stored, zero = 0;
-                        std::memcpy(&stored, page + hdr * T.C - 4, 4);
-                        std::array<std::uint8_t, 4096> copy;
-                        std::memcpy(copy.data(), page, 4096);
-                        std::memcpy(copy.data() + hdr * T.C - 4, &zero, 4);
-                        if (crc32c(copy.data(), 4096) != stored) return fail("page CRC");
-                        for (std::size_t j = 0; j + 1 < starts.size(); ++j) {
-                                if (starts[j + 1] <= starts[j]) return fail("line starts not increasing");
-                                std::uint8_t const* const line = page + (hdr + j) * T.C;
-                                std::size_t const want = out.size() + (starts[j + 1] - starts[j]);
-                                if (T.W) {
-                                        unsigned const n = line[T.C - 1];
-                                        for (unsigned k = 0; k < n; ++k) {
-                                                std::uint16_t w; std::memcpy(&w, line + std::size_t(T.W) * k / 8, 2);
-                                                expand(unsigned(w >> (T.W * k % 8)) & ((1u << T.W) - 1));
-                                        }
-                                } else {
-                                        std::size_t bit = 0;
-                                        while (out.size() < want) {
-                                                std::uint64_t code = 0;
-                                                for (unsigned k = 0; k < 64; ++k) { std::size_t const a = bit + k; code = code << 1 | (a < 8 * T.C ? (line[a / 8] >> (7 - a % 8) & 1) : 0); }
-                                                unsigned l = T.min_len;
-                                                while (code < T.hbase[l]) ++l;
-                                                expand(unsigned(T.hoffset[l]) + unsigned((code - T.hbase[l]) >> (64 - l)));
-                                                bit += l;
-                                        }
-                                }
-                                if (out.size() != want) return fail("a line does not hold the positions its header says");
-                        }
-                        if (!sink(out.data(), out.size(), done)) return fail("the values differ");
-                        done += out.size();
-                        out.clear();
-                }
+        for (std::uint32_t b = 0; b < T.num_pages; ++b) {
+                std::uint64_t const begin = decode.begin(b), end = decode.begin(b + 1);
+                if ((b == 0 && begin != 0) || end < begin) { if (why) *why = "pri not increasing"; return false; }
+                out.resize(end - begin);
+                if (!decode.page(b, out.data(), why)) return false;
+                if (!sink(std::as_const(out).data(), out.size(), std::size_t(begin))) { if (why) *why = "the values differ"; return false; }
         }
-        if (done != T.positions) return fail("positions");
+        if (T.num_pages == 0 && T.positions != 0) { if (why) *why = "positions"; return false; }
         return true;
 }
 

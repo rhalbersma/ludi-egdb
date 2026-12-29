@@ -1,0 +1,10 @@
+international L30 13-11,15-12
+killer L30 13-11,15-12
+frisian L22 13-11,14-11
+pool L30 13-11,15-12
+russian L30 13-11,15-12
+thai W23 13-11,15-12
+czech W23 13-11,15-12
+spanish W21 13-11
+italian W21 13-11
+checkers W23 13-11,15-12

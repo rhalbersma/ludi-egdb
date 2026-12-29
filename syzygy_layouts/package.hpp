@@ -167,6 +167,23 @@ inline bool open_package(std::uint8_t const* base, std::size_t size, Package& K,
         return true;
 }
 
+// a package of sub-table i alone, its sections as they are
+inline std::vector<std::uint8_t> pack_one(Package const& K, std::size_t i)
+{
+        PackEntry const& e = K.dir[i];
+        Packed p;
+        p.is_const = e.is_const; p.const_value = int(e.const_value);
+        p.C = e.line_bytes; p.W = e.code_bits; p.H = Header(e.header); p.positions = e.positions;
+        auto const copy = [&](std::uint32_t sec, auto& to) {
+                to.resize(e.len[sec] / sizeof to[0]);
+                if (!to.empty()) std::memcpy(to.data(), K.base + e.off[sec], e.len[sec]);
+        };
+        if (!p.is_const) {                                      // last_page_bytes 4096: the data as long as its section
+                copy(SEC_GRA, p.gra); copy(SEC_HUF, p.huf); copy(SEC_TOP, p.top); copy(SEC_PRI, p.pri); copy(SEC_DAT, p.dat);
+        }
+        return pack({ { e.kind, e.side, &p } });
+}
+
 // a package file, mapped: the data after the front part without read-ahead
 inline bool open_package(std::string const& path, Package& K, std::string* why = nullptr, bool validate = true)
 {

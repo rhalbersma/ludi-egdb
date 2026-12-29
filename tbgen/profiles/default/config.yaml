@@ -1,0 +1,6 @@
+# Snakemake's settings for tbgen/Snakefile, which it reads by itself (its default workflow profile). So that the command
+# of a build, given again after a stop, goes on:
+# what a job that was cut short left behind is made again, without asking
+rerun-incomplete: true
+# a finished file is made again only if one of its inputs is newer, not because this run has other cores or memory
+rerun-triggers: [mtime]

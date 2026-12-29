@@ -706,7 +706,7 @@ struct WidePairing {
         WidePairing(unsigned terminals, std::uint32_t ml, std::uint32_t mc, unsigned ms) : maxlen(ml), min_count(mc), max_symbols(ms),
                 left(terminals), right(terminals), length(terminals, 1), uniform(terminals)
         {
-                for (unsigned t = 0; t < terminals; ++t) { left[t] = right[t] = std::uint16_t(t); uniform[t] = std::uint8_t(t); }
+                for (unsigned t = 0; t < terminals; ++t) { left[t] = right[t] = std::uint16_t(t); uniform[t] = std::uint8_t(std::min<unsigned>(t, MIXED)); }      // beyond a byte: none kept
         }
         bool full() const { return left.size() >= max_symbols; }
         // counting, a symbol at a time (aaa holds one pair aa, not two)
@@ -736,26 +736,44 @@ struct WidePairing {
                 }
                 return select(cand);
         }
-        // the same, the counts kept (pair_wide updates them pass by pass): the candidates from the live keys, the keys
-        // whose count went to zero dropped from them
-        std::vector<std::uint32_t> live;
-        std::vector<std::uint64_t> listed = std::vector<std::uint64_t>(std::size_t(W) * W / 64, 0);
+        // The same, the counts kept (pair_wide updates them pass by pass). Only a pair with at least half the best count can
+        // be chosen (select), so the pairs lie in buckets by the binary order of their count (bit_width) and a choice reads
+        // the highest bucket in use and the one below it. A pair enters a bucket when its count comes into that order; the
+        // entry it leaves behind is dropped when its bucket is read. A pair too long for a symbol enters none.
+        std::array<std::vector<std::uint32_t>, 33> bucket;
+        std::vector<std::uint64_t> seen = std::vector<std::uint64_t>(std::size_t(W) * W / 64, 0);
         void add_count(std::uint32_t key, std::int64_t d)
         {
-                if (d == 0) return;
-                if (!(listed[key >> 6] >> (key & 63) & 1)) { listed[key >> 6] |= std::uint64_t(1) << (key & 63); live.push_back(key); }
-                count[key] = std::uint32_t(std::int64_t(count[key]) + d);
+                std::uint32_t const was = count[key], now = std::uint32_t(std::int64_t(was) + d);
+                count[key] = now;
+                int const b = std::bit_width(now);
+                if (b != std::bit_width(was) && b >= std::bit_width(min_count) && length[key / W] + length[key % W] <= maxlen) bucket[std::size_t(b)].push_back(key);
+        }
+        // the pairs of bucket b with their counts added to cand, its stale entries and those listed twice dropped
+        void read_bucket(int b, std::vector<std::pair<std::uint32_t, std::uint32_t>>& cand)
+        {
+                std::vector<std::uint32_t>& keys = bucket[std::size_t(b)];
+                std::erase_if(keys, [&](std::uint32_t key) {
+                        std::uint64_t const bit = std::uint64_t(1) << (key & 63);
+                        if (std::bit_width(count[key]) != b || (seen[key >> 6] & bit)) return true;
+                        seen[key >> 6] |= bit;
+                        return false;
+                });
+                for (std::uint32_t const key : keys) {
+                        seen[key >> 6] = 0;
+                        if (count[key] >= min_count) cand.push_back({ count[key], key });
+                }
         }
         bool choose_kept()
         {
                 std::vector<std::pair<std::uint32_t, std::uint32_t>> cand;
-                std::size_t w = 0;
-                for (std::uint32_t key : live) {
-                        if (count[key] == 0) { listed[key >> 6] &= ~(std::uint64_t(1) << (key & 63)); continue; }
-                        live[w++] = key;
-                        if (count[key] >= min_count && length[key / W] + length[key % W] <= maxlen) cand.push_back({ count[key], key });
+                int b = int(bucket.size());
+                while (cand.empty() && b > std::bit_width(min_count)) read_bucket(--b, cand);
+                if (!cand.empty() && b > std::bit_width(min_count)) {
+                        std::uint32_t const best = std::ranges::max(cand).first;
+                        read_bucket(b - 1, cand);
+                        std::erase_if(cand, [&](auto const& c) { return 2 * c.first < best; });
                 }
-                live.resize(w);
                 return select(cand);
         }
         // the batch from the candidates (count, pair); false: none
@@ -889,7 +907,7 @@ inline std::vector<std::uint8_t> compress_wide(std::vector<std::uint16_t> seq, s
 // ---- the same pairing in parallel, in at most a byte per position
 //
 // pair_wide: the grammar and the final sequence of compress_wide, symbol for symbol, built in `threads` parts in a
-// working array of a byte per position (besides the pair tables). The batch is chosen as WidePairing chooses it, from
+// working array of a byte per position, two if there are more than 256 terminals (besides the pair tables). The batch is chosen as WidePairing chooses it, from
 // the same counts; what differs is how the counts and the sequence are kept:
 //   counts     counted once, from the terminals; after that each pass updates them where it replaced pairs, instead
 //              of counting every pair again. A pass's sequence holds, per maximal run of k symbols a, k / 2 pairs aa
@@ -904,7 +922,16 @@ inline std::vector<std::uint8_t> compress_wide(std::vector<std::uint16_t> seq, s
 //   memory     the sequence a byte a symbol while the symbols fit (the first passes), then 16 bits: widened in place if
 //              it has shrunk to half its positions, else into a new array. A part writes its output to the front of
 //              its own stretch of the array (never past what it has read), so a pass needs no memory beyond it.
-using RangeSource = std::function<void(std::uint64_t lo, std::uint64_t hi, std::uint8_t* out)>;   // the terminals of positions [lo, hi)
+// the terminals of positions [lo, hi), as bytes or as 16-bit words: made from one function for both, f(lo, hi, out)
+struct RangeSource {
+        template<class T> using To = std::function<void(std::uint64_t lo, std::uint64_t hi, T* out)>;
+        To<std::uint8_t> bytes;
+        To<std::uint16_t> words;
+        template<class F> requires (!std::same_as<std::remove_cvref_t<F>, RangeSource>)
+        RangeSource(F const& f) : bytes(f), words(f) {}
+        void operator()(std::uint64_t lo, std::uint64_t hi, std::uint8_t* out) const { bytes(lo, hi, out); }
+        void operator()(std::uint64_t lo, std::uint64_t hi, std::uint16_t* out) const { words(lo, hi, out); }
+};
 
 struct WideGrammar {
         unsigned terminals = 0;
@@ -944,7 +971,8 @@ struct PartTable {
 };
 
 // the counts of a part of the terminals (as WidePairing::count_put), the runs at its ends
-inline void count_part(std::uint8_t const* x, std::uint64_t lo, std::uint64_t hi, PartTable& t)
+template<class T>
+void count_part(T const* x, std::uint64_t lo, std::uint64_t hi, PartTable& t)
 {
         std::int32_t* const d = t.d.p;
         int prev = -1, prev2 = -1;
@@ -1215,18 +1243,19 @@ std::uint64_t compact(T* base, std::vector<Seg>& segs)
 
 } // namespace detail
 
-// the grammar and final sequence of the terminals of positions 0 .. positions - 1 (at most 255 terminals), as
+// the grammar and final sequence of the terminals of positions 0 .. positions - 1 (fewer than max_symbols terminals), as
 // compress_wide makes them (the same arguments), with `threads` threads
 inline WideGrammar pair_wide(RangeSource const& source, std::uint64_t positions, unsigned terminals, std::uint32_t maxlen, std::uint32_t min_count,
                              unsigned max_symbols, int threads, PairStats* stats = nullptr)
 {
         using namespace detail;
-        if (terminals > 255) { std::fprintf(stderr, "pair_wide: more than 255 terminals\n"); std::exit(1); }
+        if (terminals >= max_symbols) { std::fprintf(stderr, "pair_wide: %u terminals, no room for rules\n", terminals); std::exit(1); }
         threads = std::max(threads, 1);
         WidePairing P(terminals, maxlen, min_count, max_symbols);
         PairStats st;
-        // the array: a byte per position (16-bit words, so that the sequence can be widened in it)
-        std::vector<std::uint16_t> buf((positions + 1) / 2);
+        // the array: a byte per position (in 16-bit words, so that the sequence can be widened in it), or a word from the start
+        bool wide = terminals > 256;
+        std::vector<std::uint16_t> buf(wide ? positions : (positions + 1) / 2);
         std::uint8_t* const bytes = reinterpret_cast<std::uint8_t*>(buf.data());
         std::vector<PartTable> tables(static_cast<std::size_t>(threads));
         // the terminals, a part per thread, counted as they arrive
@@ -1235,13 +1264,13 @@ inline WideGrammar pair_wide(RangeSource const& source, std::uint64_t positions,
                 std::uint64_t const a = positions * std::uint64_t(k) / std::uint64_t(threads), b = positions * std::uint64_t(k + 1) / std::uint64_t(threads);
                 if (b > a) segs.push_back({ a, b - a });
         }
-        run_parts(threads, [&](int k) {
+        auto const take = [&](auto* const out, int k) {
                 std::uint64_t const a = positions * std::uint64_t(k) / std::uint64_t(threads), b = positions * std::uint64_t(k + 1) / std::uint64_t(threads);
-                for (std::uint64_t lo = a; lo < b; lo += std::uint64_t(1) << 20) source(lo, std::min(b, lo + (std::uint64_t(1) << 20)), bytes + lo);
-                count_part(bytes, a, b, tables[std::size_t(k)]);
-        });
+                for (std::uint64_t lo = a; lo < b; lo += std::uint64_t(1) << 20) source(lo, std::min(b, lo + (std::uint64_t(1) << 20)), out + lo);
+                count_part(out, a, b, tables[std::size_t(k)]);
+        };
+        run_parts(threads, [&](int k) { if (wide) take(buf.data(), k); else take(bytes, k); });
         settle(P, tables, true);
-        bool wide = false;
         std::uint16_t* words = buf.data();
         std::vector<std::uint16_t> other;                       // the 16-bit sequence when it did not fit in place
         while (!P.full()) {

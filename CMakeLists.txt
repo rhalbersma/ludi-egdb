@@ -81,10 +81,11 @@ target_compile_options(bench_index_6x6 PRIVATE
 )
 
 # The programs with men and kings (egdb_6x6, thompson86, tbgen) are built for one board and one rule set each. The board
-# is any tabula draughts board (bitboards in blocks of 64 squares): width, height, the colour of a1 (PARITY 1: dark, the
-# default; 0: light) and a LAKE of removed squares, or a tabula preset (BOARD tabula::draughts::mertens_cut_j10); the
-# rules by -DEGDB_6X6_CHECKERS (0: international draughts, 1: English checkers). See src/egdb_6x6.cpp.
-#   egdb_board(<target> <source> <width> <height> <checkers> [PARITY <0|1>] [LAKE <"h8"_sq,...>] [BOARD <type>])
+# is any draughts board of ludi-geom (tabula's present name) and Ludi-dctl (bitboards in blocks of 64 squares): width, height, the colour of a1 (PARITY 1: dark, the
+# default; 0: light) and a LAKE of removed squares, or a board of Ludi-dctl (BOARD ludi::dctl::boards::canadian); the
+# rules of the older programs by -DEGDB_6X6_CHECKERS (0: international draughts, 1: English checkers); tbgen's are those
+# of a variant of Ludi-dctl (EGDB_VARIANT, see egdb_toolchain).
+#   egdb_board(<target> <source> <width> <height> <checkers> [PARITY <0|1>] [LAKE <h8,j10,...>] [BOARD <board>])
 find_library(ZSTD_LIBRARY zstd REQUIRED)
 # std::execution::par runs on Intel TBB with GCC's standard library (without it, it silently runs sequentially)
 find_package(TBB REQUIRED)
@@ -128,7 +129,7 @@ egdb_board(thompson86 thompson86/thompson86.cpp 6 6 0)
 # --enable-targets (default all; e.g. -DEGDB_TOOLCHAINS="international-6x6;checkers-breakthrough-6x6").
 # `cmake --install build --prefix <database project>/toolchain` installs them with the Snakefile and the CMake package
 # (find_package(egdb), egdb_databases()) for a database project (see databases/README.md).
-#   egdb_toolchain(<rules> <objective> <board> <width> <height> [PARITY <0|1>] [LAKE ...] [BOARD <type>])
+#   egdb_toolchain(<rules> <objective> <board> <width> <height> [PARITY <0|1>] [LAKE ...] [BOARD <board>])
 set(EGDB_TOOLCHAINS "all" CACHE STRING "the toolchains to build: all, or a list of <rules>[-<objective>]-<board>")
 set_property(GLOBAL PROPERTY EGDB_BUILT_TOOLCHAINS "")
 function(egdb_toolchain rules objective board width height)
@@ -145,19 +146,24 @@ function(egdb_toolchain rules objective board width height)
     if(NOT EGDB_TOOLCHAINS STREQUAL "all" AND NOT prefix IN_LIST EGDB_TOOLCHAINS)
         return()
     endif()
-    if(rules STREQUAL "checkers")
-        set(checkers 1)
-    elseif(rules STREQUAL "international")
-        set(checkers 0)
-    else()
-        message(FATAL_ERROR "egdb_toolchain: rules ${rules} is not international or checkers")
+    # Ludi-dctl has a variant of its own for each objective
+    set(variant ${rules})
+    if(NOT objective STREQUAL "standard")
+        set(international_giveaway giveaway)
+        set(international_breakthrough breakthrough)
+        set(checkers_giveaway suicide)
+        set(checkers_breakthrough kingscourt)
+        set(variant ${${rules}_${objective}})
+        if(NOT variant)
+            message(FATAL_ERROR "egdb_toolchain: Ludi-dctl has no ${objective} of ${rules}")
+        endif()
     endif()
-    egdb_board(${prefix}-tbgen tbgen/tbgen.cpp ${width} ${height} ${checkers} ${ARGN})
-    egdb_board(${prefix}-tbver tbgen/tbgen.cpp ${width} ${height} ${checkers} ${ARGN})
-    egdb_board(${prefix}-tbprobe tbgen/tbgen.cpp ${width} ${height} ${checkers} ${ARGN})
-    target_compile_definitions(${prefix}-tbgen PRIVATE EGDB_OBJECTIVE=${number})
-    target_compile_definitions(${prefix}-tbver PRIVATE EGDB_OBJECTIVE=${number} EGDB_TBVER=1)
-    target_compile_definitions(${prefix}-tbprobe PRIVATE EGDB_OBJECTIVE=${number} EGDB_TBPROBE=1)
+    foreach(tool IN ITEMS tbgen tbver tbprobe)
+        egdb_board(${prefix}-${tool} tbgen/tbgen.cpp ${width} ${height} 0 ${ARGN})
+        target_compile_definitions(${prefix}-${tool} PRIVATE EGDB_VARIANT=${variant})
+    endforeach()
+    target_compile_definitions(${prefix}-tbver PRIVATE EGDB_TBVER=1)
+    target_compile_definitions(${prefix}-tbprobe PRIVATE EGDB_TBPROBE=1)
     install(TARGETS ${prefix}-tbgen ${prefix}-tbver ${prefix}-tbprobe RUNTIME DESTINATION bin)
     set_property(GLOBAL APPEND PROPERTY EGDB_BUILT_TOOLCHAINS ${prefix})
 endfunction()
@@ -179,10 +185,10 @@ egdb_toolchain(international standard 10x10 10 10)
 # here with the checkers rules), 10x10 without j10 (Mertens; no colour mirror: both colours of every material), and a
 # board with an odd side (6 wide, 5 high: the colour mirror is the reflection in the middle row)
 egdb_toolchain(checkers standard 8x8-p0 8 8 PARITY 0)
-egdb_toolchain(international standard 10x10-j10 10 10 BOARD tabula::draughts::mertens_cut_j10)
+egdb_toolchain(international standard 10x10-j10 10 10 LAKE j10)
 egdb_toolchain(international standard 6x5 6 5)
 # more than 64 squares (bitboards of two blocks): Canadian draughts' 12x12 board with the international rules
-egdb_toolchain(international standard 12x12 12 12 BOARD tabula::draughts::canadian)
+egdb_toolchain(international standard 12x12 12 12)
 
 # The default build is the toolchain: the tbgen, tbver and tbprobe above, nothing else. The research programs are built on
 # request, one by one (--target egdb_6x6) or together (--target research)

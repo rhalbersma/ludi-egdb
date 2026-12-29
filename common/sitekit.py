@@ -12,14 +12,16 @@ best first; values are Wn / Ln / D in plies.
 
 import html
 import json
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / 'common' / 'site_template.html'
 REPO = 'https://github.com/rhalbersma/egdb-draughts'
-SITE = 'https://rhalbersma.github.io/egdb-draughts/'
+SITE = 'https://rhalbersma.github.io/ludi-egdb/'
 
 
 def esc(s):
@@ -50,14 +52,16 @@ class FastEngine:
     """egdb_fast --serve for one board and material (the databases are built at start, in seconds)."""
 
     def __init__(self, exe, *args):
+        self.start([exe, *args, '--serve', '--no-text'], args)
+
+    def start(self, command, args):
         self.args = [str(a) for a in args]
-        self.p = subprocess.Popen([str(exe), *map(str, args), '--serve', '--no-text'], stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, text=True, bufsize=1)
+        self.p = subprocess.Popen([str(c) for c in command], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         self.longest = None              # a position with white to move and the longest win
         while True:
             r = self.p.stdout.readline()
             if not r:
-                raise RuntimeError(f'egdb_fast {args} died')
+                raise RuntimeError(f'{command[0]} {args} died')
             if r.startswith('LONGEST '):
                 self.longest = r.split()[1]
             if r.strip() == 'ready':
@@ -72,7 +76,7 @@ class FastEngine:
         while True:
             r = self.p.stdout.readline()
             if not r:
-                raise RuntimeError('egdb_fast died')
+                raise RuntimeError(f'{self.p.args[0]} died')
             r = r.rstrip('\n')
             if r == 'end':
                 return out
@@ -111,6 +115,65 @@ class FastEngine:
         """FEN from algebraic squares (kings only)"""
         num = {f'{chr(97 + f)}{r + 1}': n for n, (f, r) in self.g['sq'].items()}
         return f"{stm}:W{','.join('K' + str(num[s]) for s in white)}:B{','.join('K' + str(num[s]) for s in black)}"
+
+
+class StoreEngine(FastEngine):
+    """the same answers from the builder of Ludi-dctl's variants (tbgen serve): its program is compiled for the board and
+    its databases are built at the first use, and both are kept in folder (default build/boards)"""
+
+    def __init__(self, args, folder=None):
+        opt = {'--width': 10, '--height': 10, '--corners': 'playable', '--rules': 'international', '--white': 3, '--black': 1,
+               '--lake': None}
+        for name, value in zip(args[::2], args[1::2]):
+            if name == '--board' and value == 'international':
+                continue
+            if name not in opt:
+                raise ValueError(f'{name} {value}: not known to tbgen')
+            opt[name] = value
+        exe, store = self.prepare(opt, Path(folder or ROOT / 'build' / 'boards'))
+        self.start([exe, 'serve', store, opt['--white'], opt['--black']], args)
+
+    @staticmethod
+    def prepare(opt, folder):
+        """the program for the board and a store with the endgame and those its captures lead to"""
+        w, h, white, black = (int(opt[k]) for k in ('--width', '--height', '--white', '--black'))
+        parity, lake, rules = int(opt['--corners'] == 'playable'), opt['--lake'], opt['--rules']
+        folder = folder / (f'{rules}-{w}x{h}-p{parity}' + (f'-{lake}' if lake else ''))
+        exe, store = folder / 'tbgen', folder / 'store'
+        source = max(p.stat().st_mtime for d in ('tbgen', 'src', 'syzygy_layouts') for p in (ROOT / d).rglob('*.[ch]pp'))
+        if exe.exists() and exe.stat().st_mtime < source:       # built from another version: both anew
+            shutil.rmtree(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        if not exe.exists():
+            # the include folders of the libraries, as the compiler takes them, are in build/tbgen.flags
+            flags = Path(os.environ.get('EGDB_FLAGS', ROOT / 'build' / 'tbgen.flags')).read_text().split()
+            new = folder / 'tbgen.new'
+            subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++23', os.environ.get('EGDB_OPTIMIZE', '-O2'), '-DNDEBUG', '-march=native',
+                            f'-DEGDB_VARIANT={rules}', f'-DEGDB_WIDTH={w}', f'-DEGDB_HEIGHT={h}', f'-DEGDB_PARITY={parity}',
+                            *([f'-DEGDB_LAKE={lake}'] if lake else []), *flags, str(ROOT / 'tbgen' / 'tbgen.cpp'), '-o', str(new),
+                            '-lzstd', '-ltbb'], check=True)
+            new.replace(exe)
+        done = folder / 'done.txt'
+        built = done.read_text().split() if done.exists() else []
+        threads = os.environ.get('EGDB_THREADS', os.cpu_count())
+        for n in range(2, white + black + 1):
+            for a in range(1, n):
+                b, name = n - a, f'{a}-{n - a}'
+                if name in built or not ((a <= white and b <= black) or (a <= black and b <= white)):
+                    continue
+                r = subprocess.run([str(exe), 'build', str(store), str(a), str(b), '0', '0', 'dtm', f'threads={threads}'],
+                                   capture_output=True, text=True)
+                # on a board with a colour mirror one of an endgame and its mirror is stored, and the program refuses the other
+                if r.returncode and 'is the mirror of a stored material' not in r.stderr:
+                    raise RuntimeError(f'{folder.name} {name}: {r.stderr or r.stdout}')
+                built.append(name)
+                done.write_text(' '.join(built))
+        return exe, store
+
+
+def board_engine(exe, *args):
+    """the endgames of kings on one board: from tbgen, or from the earlier egdb_fast if exe is that program"""
+    return StoreEngine(args) if exe in (None, '', 'tbgen') else FastEngine(exe, *args)
 
 
 class CachedEngine:

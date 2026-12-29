@@ -14,7 +14,7 @@ The parity (the opposition) is the parity of the sum of the rank numbers (1, 2, 
 to move; it never changes without a capture. Result: traps at both parities on 8x8, at one parity on 8x9 and 9x10,
 none on 10x10.
 
-usage: traps.py [path/to/egdb_fast]
+usage: traps.py [tbgen|path/to/egdb_fast]
 """
 
 import sys
@@ -24,16 +24,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'common'))
-from sitekit import FastEngine   # noqa: E402
+from sitekit import board_engine   # noqa: E402
 
-EXE = sys.argv[1] if len(sys.argv) > 1 else str(ROOT / 'build' / 'egdb_fast')
+EXE = sys.argv[1] if len(sys.argv) > 1 else 'tbgen'   # or the path of egdb_fast
 
 def npieces(fen):
     _, w, b = fen.split(':')
     return len([x for x in w[1:].split(',') if x]), len([x for x in b[1:].split(',') if x])
 
 def run(w, h, colouring):
-    e = FastEngine(EXE, '--width', w, '--height', h, '--corners', colouring, '--rules', 'checkers', '--white', 3, '--black', 2)
+    e = board_engine(EXE, '--width', w, '--height', h, '--corners', colouring, '--rules', 'checkers', '--white', 3, '--black', 2)
     sq = {n: tuple(fr) for n, fr in e.g['sq'].items()}
     at = {fr: n for n, fr in sq.items()}
     corners = []
@@ -204,6 +204,6 @@ class Race:
 if __name__ == '__main__':
     for w, h in ((8, 8), (9, 8), (10, 9), (10, 10)):    # width, height (corner squares playable)
         run(w, h, 'playable')
-    r = Race(FastEngine(EXE, '--width', 8, '--height', 8, '--corners', 'playable', '--rules', 'checkers', '--white', 3, '--black', 2))
+    r = Race(board_engine(EXE, '--width', 8, '--height', 8, '--corners', 'playable', '--rules', 'checkers', '--white', 3, '--black', 2))
     print('8x8: white moves to force a trap, white to move:', dict(sorted(r.distribution().items())))
     print('   farthest:', r.fen(r.farthest()[0], r.farthest()[1:], 'W'), [m[0] for m in r.line(r.farthest())])

@@ -2,12 +2,12 @@
 
 `tbgen.cpp` builds endgame databases by the method of Ronald de Man's `rtbgen`: its passes follow his and share their
 vocabulary, but none of his code is used. (`rtbgen` is the generator of the Syzygy tablebases for chess, whose `r`
-names its variant, regular chess, as `a` names atomic and `s` suicide.) Here the binaries are named as GCC names its
-cross compilers, `<rules>[-<objective>]-<board>-tbgen`: the rules (**international** draughts, or English
-**checkers**, `-DEGDB_6X6_CHECKERS=1`), the objective (standard, or **giveaway**: no moves wins, or **breakthrough**:
-the first promotion wins; `-DEGDB_OBJECTIVE=0, 1, 2`) and the board, 6×6 by default, any tabula draughts board
-(bitboards in blocks of 64 squares) with `-DEGDB_WIDTH`, `-DEGDB_HEIGHT`, `-DEGDB_PARITY` (a1 dark or light) and
-`-DEGDB_LAKE` (removed squares), or a tabula preset with `-DEGDB_BOARD`. CMake builds the 6×6 arsenal (both rules ×
+names its variant, regular chess, as `a` names atomic and `s` suicide.) The moves are Ludi-dctl's. Here the binaries are named as GCC names its
+cross compilers, `<rules>[-<objective>]-<board>-tbgen`. The rules, the objective (standard, or **giveaway**: no moves
+wins, or **breakthrough**: the first promotion wins) and the board are those of a variant of Ludi-dctl, any of them by
+its name: `-DEGDB_VARIANT=killer` (default `international`; `suicide` is the giveaway of `checkers`, `kingscourt` its
+breakthrough). Another board (bitboards in blocks of 64 squares) with `-DEGDB_WIDTH`, `-DEGDB_HEIGHT`, `-DEGDB_PARITY`
+(a1 dark or light) and `-DEGDB_LAKE=h8,j10` (removed squares), or a `ludi::dctl::board` with `-DEGDB_BOARD`. CMake builds the 6×6 arsenal (both rules ×
 the three objectives, e.g. `international-6x6-tbgen`, `checkers-giveaway-6x6-tbgen`) and `checkers-8x8-tbgen`,
 `international-10x10-tbgen`, `checkers-8x8-p0-tbgen`, `international-10x10-j10-tbgen`, `international-6x5-tbgen`,
 `international-12x12-tbgen` (`-DEGDB_TOOLCHAINS=` picks some). Where the board has no colour mirror (an odd width with
@@ -31,31 +31,36 @@ As Ronald's `rtbgen` and `rtbver`, two programs; the Snakefile runs both in one 
 and `ver_<m>`, interleaved: a material's ver is scheduled as soon as its probe files exist, next to the other gens.
 
 * **`tbgen`** (`<toolchain>-tbgen`) builds one material per call, in the order of captures and promotions. It solves
-  the material in memory, reading the materials its moves lead into from their **full files** (pass 0 and the exits:
-  one read per lookup), and at the end writes, from the values still in memory, its own full file and then its two
-  **probe files**, which the search reads: one grammar at a time (the full file a side at a time, then the `.dtm` and
-  `.wdl` of each side), so the write needs no more memory than the probe files alone. No checks inside.
+  the material in memory, reading the materials its moves lead into from their **dependency files**, compressed and mapped,
+  nothing unpacked: one read per move, for the depth tells a win, a draw or a loss too. At the end it writes, from the values still in memory, its own dependency file
+  and then its two **probe files**, which the search reads: the grammars side by side where the memory claim has room for three, else one at a time. The `.dtm` gets one side to move
+  only, the one whose table is the smaller in the dependency file; the `.wdl` has both. No checks inside.
 * **`tbver`** (`<toolchain>-tbver`, built from the same source with `-DEGDB_TBVER=1`) verifies one material in two
-  steps. First its full file: every position of both sides, the capture positions too, against its moves, read from
-  the full files of the materials it leads into and from its own. A table of distances that agrees with every move is
+  steps. First its dependency file: every position of both sides, the capture positions too, against its moves, read from
+  the dependency files of the materials it leads into and from its own. A table of distances that agrees with every move is
   the table: a draw stored as a win, or a win one ply too long, contradicts some position's moves. Then the probe
-  files against the full file, at every position without a capture: the `.dtm` holds its depth and the `.wdl` its
+  files against the dependency file, at every position without a capture: the `.dtm` holds its depth (of the side it has) and the `.wdl` its
   outcome. That is a comparison, no moves: the search resolves a capture position through its captures, into smaller
-  materials whose probe files equal their full files in the same way, so by induction it finds the full file's value.
-* **A gen builds only on verified files**: it waits for the vers of the materials its moves lead into. A full file is
+  materials whose probe files equal their dependency files in the same way, so by induction it finds the dependency file's value.
+* **A gen builds only on verified files**: it waits for the vers of the materials its moves lead into. A dependency file is
   intermediate: the Snakefile (Snakemake `temp`) removes it once the material's own ver and the gens and vers of every
-  material that reads it are done (`--notemp` keeps them). `full=0` (or `EGDB_FULL=0` for the programs) gives the
+  material that reads it are done (`--notemp` keeps them). `dep=0` (or `EGDB_DEP=0` for the programs) gives the
   earlier pipeline: the gens read the `.dtm` files, resolving a capture position through its captures, recursively,
-  and ver rebuilds the material from its `.dtm` file; `ver=0` skips ver, only with `full=0`.
+  and ver rebuilds the material from its `.dtm` file; `ver=0` skips ver, only with `dep=0`.
 * Measured on `10-05-05-00-05` and `11-05-06-00-06` (3 threads): gen + ver 40 s and 53 s with the `.dtm` files,
-  12 s and 13 s with the full files (pass 0 11 to 16 times faster, ver about 10 times); a fresh 4v4 store (105
+  12 s and 13 s with the dependency files (pass 0 11 to 16 times faster, ver about 10 times); a fresh 4v4 store (105
   materials) through the Snakefile gives probe files equal byte for byte to those of the earlier pipeline. A store
-  built without full files gets them from its probe files with `<toolchain>-tbgen full <dir> wp bp wm bm` (slow: it resolves every
+  built without dependency files gets them from its probe files with `<toolchain>-tbgen dep <dir> wp bp wm bm` (slow: it resolves every
   capture position through its captures).
-* **A finished material has no jobs**: once its ver has passed and its full file is gone (removed as temp, or never
-  written, as in a store built with `full=0`), its probe files are inputs like any source file, so a finished store has
+* **Stop and resume**: Ctrl-C (or SIGTERM to the process group) stops a run within moments, and the same command goes on
+  from there, also with other cores or memory. A gen that solves its material whole in memory first saves its state,
+  the cells and where pass 0 or the sweeps are, compressed and with checksums, in `checkpoint/<name>.ckpt`; its next
+  job goes on from it and removes it at the end. The other jobs begin again. A long gen saves its state every
+  `checkpoint=60` minutes too, against a power cut (`checkpoint=0`: on a stop only). A damaged checkpoint is refused,
+  and the material built from the start. Snakemake's settings for this are in `tbgen/profiles/default`.
+* **A finished material has no jobs**: once its ver has passed, its probe files are inputs like any source file, so a finished store has
   nothing to do whichever pipeline built it. A material still to build that leads into it (a store taken to more
-  pieces) gets its full file back from rule `full_<m>`, the `full` command above, run only then and removed again once
+  pieces) gets its dependency file back from rule `dep_<m>`, the `dep` command above, run only then and removed again once
   read.
 
 A store is `<data>/<rules>/<board>` (e.g. `data/international/6x6`), flat:
@@ -64,30 +69,37 @@ A store is `<data>/<rules>/<board>` (e.g. `data/international/6x6`), flat:
 |---|---|
 | `dtm/<name>.dtm` | the dtm of each side to move: the result |
 | `wdl/<name>.wdl` | the outcome of each side to move, from the same values |
-| `full/<name>.full` | intermediate: the depth index of every position, the capture positions too (the `.dtm`'s format, the tag `<rules> <board> full`); removed once every job that reads it is done |
-| `log/gen/<name>.log` | the gen job's log, and its `<name>.stats` (by default; `stats=0`: none; for a store built without them, `<toolchain>-tbgen stats <dir> wp bp wm bm` writes the same file from the probe files): positions per number of plies, and the longest win and loss with a position. A line per pass: pass 0 per side to move (the exits), then a sweep per ply with the depths it decides (`4/5`: the side to move's losses in 4 plies, the other side's wins in 5), `N/A` for the last ones, which only close the solve; the `done` line with the number of passes and the deepest value; a line per sub-table written (full, `.dtm`, `.wdl`, each White then Black to move; its bytes, bits per position and positions per byte, the capture positions counted) and one for the files |
+| `dep/<name>.dep` | intermediate: the depth index of every position of both sides to move, the capture positions and the draws (0) too, one table per side in the format of the probe files; removed once every job that reads it is done |
+| `log/gen/<name>.log` | the gen job's log, and its `<name>.stats` (by default; the build option `nostats`, Snakemake's `stats=0`: none; for a store built without them, `<toolchain>-tbgen stats <dir> wp bp wm bm` writes the same file from the probe files): positions per number of plies, and the longest win and loss with a position. A line per pass: pass 0 per side to move (the exits), then a sweep per ply with the depths it decides (`4/5`: the side to move's losses in 4 plies, the other side's wins in 5), only the sweeps that have work; the `done` line with the number of passes and the deepest value; a line per sub-table written (dependency file, `.dtm`, `.wdl`, each White then Black to move; its bytes, bits per position and positions per byte, the capture positions counted) and one for the files |
 | `log/ver/<name>.log`, `<name>.ok` | the ver job's log, and its marker once the probe files passed |
 
 A material is named `<np>-<wp>-<bp>-<wm>-<bm>` (pieces, white pieces, black pieces, white men, black men, two digits
-each), e.g. `dtm/12-06-06-03-03.dtm`. The full files are the files between the jobs: a gen needs the full files of the
-materials its moves lead into and their vers' `.ok` markers; a ver needs its material's `.dtm`, `.wdl` and full file
+each), e.g. `dtm/12-06-06-03-03.dtm`. The dependency files are the files between the jobs: a gen needs the dependency files of the
+materials its moves lead into and their vers' `.ok` markers; a ver needs its material's `.dtm`, `.wdl` and dependency file
 and the same inputs. Nothing else is written.
 
 **The probe files.** Both are in the file format of [`syzygy_layouts`](../syzygy_layouts/): a RePair grammar over 4 KiB pages,
-12-bit symbols, Huffman codes on the pages of the `.dtm` and fixed 12-bit codes on those of the `.wdl`, one sub-table
+12-bit symbols, Huffman codes on the pages of the `.dtm` and fixed 12-bit codes, which are read faster, on those of the `.wdl` and the dependency file, one sub-table
 per side to move (one for a material that is its own colour mirror).
 
 | file | value per position |
 |---|---|
-| `.dtm` | 0 a draw, else 1 + the plies. A win always takes an odd number of plies and a loss an even number, so the value carries its class |
+| `.dtm` | half the plies, rounded down (a draw: any value, the `.wdl` says so). A win always takes an odd number of plies and a loss an even number, so the outcome in the `.wdl`, which is read first, gives the other half |
 | `.wdl` | the outcome (0 draw, 1 loss, 2 win) |
 
-The positions where the side to move has a capture are left out (don't-cares, filled with the value before them, so
-that runs extend); nothing else is. The lookup: a position whose side to move has a capture is the best of its
-captures, into smaller materials, recursively; any other position is one read. The grammar is built in memory from
-the values in memory (`src/repair_vf.hpp`, `pair_wide`), one sub-table at a time on all the job's threads: the
+Within a sub-table the men come before the kings, and the pieces of the side to move last of each: White to move has
+black men, white men, black kings, white kings, the last changing fastest, and Black to move the colours swapped. The
+solver's tables and the dependency files have the same order.
+
+The positions where the side to move has a capture are left out (don't-cares, filled with the more common of the values next to them, so
+that runs extend), and in the `.dtm` the draws and the sub-table of one side to move. The lookup: a position whose side
+to move has a capture is the best of its captures, into smaller materials, recursively; any other is a read of the
+`.wdl`, and if it is not a draw one of the `.dtm`; a position of the side the `.dtm` lacks is found from its moves, which
+lead to the side it has. (`tbgen drop <dir> wp bp wm bm` drops the larger side of a `.dtm` with both, as `dep=0` writes it.) The grammar is built in memory from
+the values in memory (`src/repair_vf.hpp`, `pair_wide`), each sub-table on all the job's threads: the
 positions in a byte each while the symbols fit in one (in place in 16 bits beyond), cut into a part per thread at
-places no chosen pair crosses, the pair counts kept up to date by what each pass changes. The grammar is that of the
+places no chosen pair crosses, the pair counts kept up to date by what each pass changes, and the pairs in buckets by
+the binary order of their count, so that a pass chooses its batch from the two highest. The grammar is that of the
 single-threaded `compress_wide_source` symbol for symbol, so the files are byte-identical whatever the threads
 (`EGDB_REPAIR=ref` builds them with `compress_wide_source` instead). `tbgen reencode <dir> <out> wp bp wm bm` writes a
 finished material's `.dtm` and `.wdl` again from its `.dtm` into `<out>`, to compare. At 6 v 6 (`10-04-06-01-01`, 4
@@ -95,7 +107,7 @@ sub-tables of 154 million positions): 22 s on 10 threads, 49.5 s on one, against
 the largest material, `12-06-06-02-03` (2.0 billion positions a side), 2 min 43 s and 11.6 GB.
 
 Integrity: a CRC32C of the front part (directory, grammar, index) and of every page, checked as a page is decoded;
-the 32 spare bytes of the header hold the tag `<rules> <board> <metric>` (e.g. `international 6x6 dtm`), and every
+the 32 spare bytes of the header hold the tag `<rules> <board> <metric>` (e.g. `international 6x6 wdl`; the metric of a `.dtm` is `dt2`, for `dtm` were the files with the whole depth), and every
 reader refuses a file with another tag; after the last page (written whole) come 8 bytes, the XXH64 (seed 0,
 Boost.Hash2, computed page by page) of every byte before them, the same as `xxhsum -H64` of the file without its last
 8 bytes.
@@ -115,8 +127,93 @@ groups are the configurations in index order: the group files are the material's
 reads its slot, and a twin is copied into its place when its turn comes. This needs the squares numbered row by row
 from White's promotion row (a `static_assert` at `MatIndex`), whatever the move generator's padded embedding.
 
-Only dtm is built for now. dtc and dtz need only the outcome of the materials their moves lead into (every move out
-of a material is a goal move there), which the `.wdl` files hold; their own probe files are not defined yet.
+## dtz and the K-move rule
+
+`tbgen build <dir> wp bp wm bm dtz` (Snakefile: `metric=dtz`) builds the distance to a capture or a man move, the moves that
+end the count of a draw rule: as in chess, a game is drawn after K moves by each side, 2K plies, by kings without a capture,
+unless the side to move has no moves then. K is the variant's in Ludi-dctl (half its
+`max_reversible_moves`: 25 for international draughts, 40 for checkers, 0 for none), so their files are wdl25 and dtz25, and wdl40
+and dtz40; `EGDB_K` sets another, to test the rule on small boards. As in Syzygy there are five outcomes, with the plies
+counted from 0:
+
+| outcome | meaning | in the `.wdlk` |
+|---|---|---|
+| +2 | a win in at most 2K plies | 4 |
+| +1 | a cursed win: in more than 2K plies, a draw under the rule | 3 |
+| 0 | a draw | 2 |
+| -1 | a blessed loss: in more than 2K plies, a draw under the rule | 1 |
+| -2 | a loss in at most 2K plies | 0 |
+
+* A move that ends the count takes 1 ply, or 2K + 1 if it leads to a cursed win or a blessed loss. Every value has its exact
+  plies, the cursed and the blessed too.
+* With n plies already counted, a win or a loss is real if n plus its plies is at most 2K.
+* Ply for ply the rule makes no win shorter, and it leaves alone who wins if a cursed win counts as a win. With 2K beyond the
+  deepest value the files hold the same values as without the rule.
+
+The files are `dtz/<name>.dtz`, `wdlk/<name>.wdlk` and the dependency file `depk/<name>.depk`, and the logs are in `log/gen-dtz` and
+`log/ver-dtz`, so a dtm and a dtz store can share a directory. The `.dtz` holds the plies, and of a cursed win or a blessed loss
+those beyond 2K + 1; otherwise it is made as the `.dtm`. The `.depk` holds only the outcome of every position, the capture positions too:
+every move out of a material ends the count, so a dtzK build needs of the others their wdlK, and no depths. Its ver takes the depths
+from the `.dtz`: it checks them against their moves, and the outcomes of all three files against them. The tag has K (`checkers 6x6 dtz40`), and a file of another K is refused.
+The commands that take a store (`probe`, `check`, `serve`, `stats`, `dep`, `drop`, `reencode`, and the programs tbver and tbprobe)
+take `dtz` as their last argument.
+
+A material is solved one total tempo at a time, with only king moves inside, by the same engine as the dtm: a byte is one ply, not
+two, as wins and losses can both take any number, and a window has 125 plies. Only a material whose configurations all have the same
+total tempo (such as one of kings) has checkpoints; a dtz build of another begins again after a stop.
+
+## dtc
+
+`tbgen build <dir> wp bp wm bm dtc` (Snakefile: `metric=dtc`) builds the distance to a capture or a promotion, for rules that
+count from those (article 8.5 of the Russian and Brazilian rules) and to compare with lists of such distances. The files are
+`dtc/<name>.dtc`, `wdlc/<name>.wdlc` and the dependency file `depc/<name>.depc`, and the logs are in `log/gen-dtc` and `log/ver-dtc`; `dtc`
+is the last argument of the other commands, as `dtz` is. From the other materials it needs the outcomes only, as a dtz does. Inside,
+a man move counts a ply, so a material is solved as a whole, as a dtm is, and has checkpoints. There is no K-move rule in it.
+
+## The 7 moves of Frisian draughts
+
+In Frisian draughts two kings have to win against one within 7 moves of each side, 14 plies. That is a limit on one ending, not on
+a kind of move, so it holds in all three metrics, `dtm` too, and it changes who wins in larger endings, which have no limit of
+their own. The builder reads it from the variant in Ludi-dctl (`draws.endgames`), and `EGDB_K=0` turns it off.
+
+* In two kings against one the last real win of the side to move is in 13 plies, its 7th move, and its last real loss in 14. A
+  later one is a cursed win or a blessed loss. So is a win whose last capture comes on the 8th move, after a king given up on the
+  7th: a `dtc` or `dtz` of 14 plies for the side to move.
+* In every other material the cursed wins and blessed losses come only from the materials it leads to. A win is cursed if there is
+  no real one, and a loss is blessed if a move avoids the real ones. Its own values are real, in any number of plies.
+* The outcomes in the `.wdl` files are the five of the table above, in every metric, and a dependency file has them too.
+* The values have their exact plies, and those of the cursed and the blessed count from 1,000 on, beyond every real one (a build
+  whose real values come near that stops with an error). So on the line of values a cursed win lies between the draws and the real wins, the
+  order is that of what a side prefers, and the engine, its windows and its waiting lists need nothing else.
+* The commands show the plies without the 1,000, as `cursed win in 19 plies`; `serve` gives such a position as a draw. The
+  `.stats` file counts the cursed wins under `wins` and the blessed losses under `losses`, and lists them on lines of their own.
+* The tag names both rules of the king as F(K,R), 7 moves to win and 3 in a row for the same king (below): `frisian 10x10 dt3 F(7,3)`.
+  Files of other rules are refused.
+
+## The 3 moves in a row of a king in Frisian draughts
+
+A player with kings and men may move the same king at most 3 times in a row, until a capture, also by that king, or a move of
+another piece (article 17). The moves that are left belong to the position, so they are in the index. A player with n kings
+and at least a man has 1 + 3n states per placement of the pieces: nothing counted, or one of the kings after 1, 2 or 3 moves in a row. Any
+other player has one. King and man against king and man has 4 x 4 states per placement: 71,650,560 positions per side to move.
+
+* The states are the last digits of the index, those of the side to move after the other's. The limit is the variant's in Ludi-dctl
+  (`rules.max_same_king_move`); `-DEGDB_MAX_STREAK=R` builds the program for another one, 0 for none. A game without the rule has no such digits, and its files are
+  what they were.
+* The moves with their counts come from Ludi-dctl. A move back has several positions before it: after the 2nd or 3rd move in a row
+  of a king the count one lower, after its 1st nothing counted or any other king after any number of moves, and after a man
+  move every state. The sweeps go by depth, so the states need no order of their own.
+* In a FEN `K46^2` is a king that has just moved twice in a row, as in Ludi-dctl.
+
+On 10x10 king and man against king and man is won for the side to move in 38,543,192 positions, lost in 6,590,739 and drawn in
+26,516,629, as an independent database has it. The draws include 373,407 cursed wins and 127,458 blessed losses. The ending of H. Walinga's book,
+`W:WK46,28:BK43`, is a draw. By K moves to win for two kings against one and R in a row for a king (C: cursed win, in plies):
+
+| K | R = 1 to 5 | R = 6 and more |
+|---|---|---|
+| 7 and more | D | W39 |
+| 6 | D | W41 |
+| 1 to 5 | D | C39 |
 
 **The pieces of a run.** `12` names every material of at most 12 pieces, `6v6` every material of at most 6 pieces
 against at most 6: `tbgen plan 6v6 dtm`, `pieces=6v6` for the Snakefile. A game that starts with 6 men a side never
@@ -127,8 +224,7 @@ These are **full results** (win, draw and loss), where `thompson86` stores **hal
 `isL`).
 
 The value for the side to move, in the build: 0 a draw, 2n a win in n plies, 2n + 1 a loss in n plies (n = 0: no
-move), 16 bits; in memory one byte per position and side, the `.dtm` value (escape tokens beyond a byte's direct
-range). Exact plies in every metric. The three metrics are those of `thompson86`:
+move), 16 bits; in memory one signed byte per position and side (`src/value_window.hpp`). Exact plies in every metric. The three metrics are those of `thompson86`:
 
 | metric | the count ends at |
 |---|---|
@@ -175,17 +271,37 @@ tbgen build <dir> wp bp wm bm dtm [bits=8|4] [primary=depth|wdl] [material|tempi
 tbver <dir> wp bp wm bm [seq|par|threads=N]
 ```
 
-One loop (`solve_group_engine`, synthesis 7.9) builds every target: rtbgen's sweeps with rtbgenp's codes, a sliding
+`solve_group_signed` builds `dtm` and `dtz`, over one signed byte per position, 0 unknown, positive a win and negative a loss, the
+faster the further from 0, so that a step back turns a loss into a win by its sign:
+
+| byte | meaning |
+|---|---|
+| `-128` | a certain draw: every move leaves the group |
+| `-127 .. -3` | a loss, 125 depths |
+| `-2` | a loss deeper than the window, its depth in a waiting list |
+| `-1` | perhaps lost, checked in the next sweep |
+| `0` | unknown; a draw at the end |
+| `+1` | at least a draw |
+| `+2` | a win deeper than the window, its depth in a waiting list |
+| `+3 .. +127` | a win, 125 depths |
+
+A window holds 250 plies and moves on by 246. The finished depths then go to a scratch file and become `+-127`, and the
+waiting list of the new window (from pass 0, or from a sweep that found a loss behind a slow promotion) takes its place in the
+table; the final values are read from the bytes and the scratch file, block by block. The positions are counted by depth as
+they are found: the counts choose the next sweep and the next window, are written as the `.stats` file, and must equal what the
+dependency file holds.
+
+`engine=generic` takes the loop before it (`solve_group_engine`, synthesis 7.9): rtbgen's sweeps with rtbgenp's codes, a sliding
 window with reductions, a direction (forward or retrograde) chosen per sweep, over cells of 8, 4 or 3 bits.
-* `dtm`: 8 bits (dtz and dtc, which the engine also builds, and the wdl target wait for probe files of their own;
-  `build` refuses them for now).
+* `dtm`: 8 bits. `dtz`: without the K-move rule only (`EGDB_K=0`). `dtc` too. (The wdl target
+  waits for probe files of its own; `build` refuses it for now.)
 * `tempi` and `configuration` cut a material into finer groups (man moves become exits with their depths).
 * The older loops stay available by name as references: `cell8`, `rtb`, `frontier`, `scan` (and for dtc and dtz
   `wdl3`, `wdl2`, `wdlz`).
 * `EGDB_RTB_WINDOW=k` forces a small window, `EGDB_RTB_DIR=retro|forward|auto` the direction.
 * `tbprobe <dir> [FEN...|-]` (`<toolchain>-tbprobe`, a program of its own as tbver; `tbgen probe` does the same): the
   value of positions and of their moves from a store's probe files; `-` reads the FENs from stdin, one per line.
-* `tbgen/Snakefile` drives a whole run: memory first, then cores (`policy=share`), the critical path on all cores,
+* `tbgen/Snakefile` drives a whole run: the large materials one at a time on all cores, the small ones side by side (`policy=auto`), by number of pieces (`order=chain`: the longest chain first),
   and `granularity=auto`: a material is cut into finer groups only if it does not fit the budget whole.
 
 ## rtbgen's sweeps (`rtb`) and the WDL loops (`wdl3`, `wdl2`)
@@ -218,7 +334,7 @@ giveaway breakthrough BOARDS 6x6 PIECES 6v6)`; see [`examples/solving_6x6/`](../
 CMake targets fetch Boost 1.92 (Hash2 and Container) from source. By hand (Boost.Hash2's headers on the include path):
 
 ```bash
-g++-14 -std=c++23 -O2 -march=native -fopenmp -I<boost-hash2>/include -I<xstd-bits>/include -I<xstd-ints>/include -I<xstd-misc>/include -I<tabula>/include tbgen/tbgen.cpp -lzstd -ltbb -o build/international-6x6-tbgen
+g++-14 -std=c++23 -O2 -march=native -I<boost-hash2>/include -I<xstd-bits>/include -I<xstd-ints>/include -I<xstd-misc>/include -I<ludi-geom>/include -I<ludi-tree>/include -I<ludi-dctl>/include -DEGDB_WIDTH=6 -DEGDB_HEIGHT=6 tbgen/tbgen.cpp -lzstd -ltbb -o build/international-6x6-tbgen
 ```
 
 ```bash
@@ -226,11 +342,16 @@ snakemake -s tbgen/Snakefile --cores 4 --config engine=build/international-6x6-t
 ```
 
 `policy=par` runs each job with `std::execution::par`; `rounds=scan` finds the frontiers by full scans. Development
-checks, outside the run, on a finished store: `tbgen checkall <dir> n dtm` builds `egdb_6x6`'s databases in memory and
-compares every position of every material (and every value against its recomputation from the successors, and the
-`.wdl` against the values); `tbgen cmp86 <dir> <dir_thompson86> n dtm` compares, for every material with at most n
+checks, outside the run, on a finished store: `tbgen checkall <dir> n dtm` compares
+every value of every material with its recomputation from the successors, and the `.wdl` with the values; `tbgen cmp86 <dir> <dir_thompson86> n dtm` compares, for every material with at most n
 pieces, both colours, the `thompson86` files (`dmW` the White-to-move wins, `dmL` the Black-to-move losses) with the
 two-sided values.
+
+`tbgen serve <dir> [white black]` answers requests on stdin: the board, the value of a position, and its moves with their
+values, the best first (the format is in `tbgen.cpp`). The generators of the companion sites use it. Those of the
+kings-only sites compile the program for each board they need and keep it, with its databases, in `build/boards`; the
+include folders of the libraries are read from `build/tbgen.flags` (or the file that `EGDB_FLAGS` names). The earlier
+`egdb_fast` can still be given with `--engine`.
 
 **Scalable storage.** The algorithm is rtbgen's; the storage is `thompson86`'s, so a build can shed memory:
 

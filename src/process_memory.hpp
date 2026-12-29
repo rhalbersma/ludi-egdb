@@ -10,6 +10,7 @@
 //
 //   resident_bytes()           the resident set now
 //   peak_resident_bytes()      the highest resident set since the start, or since the last reset_peak_resident()
+//   physical_bytes()           the memory of the machine
 //   reset_peak_resident()      start a new peak; false where the system cannot, and the peak then stays the peak
 //                              since the start of the process
 //
@@ -32,6 +33,7 @@
 #elif defined(__APPLE__)
 #include <mach/mach.h>
 #include <sys/resource.h>
+#include <unistd.h>
 #else
 #include <fstream>
 #include <sys/resource.h>
@@ -63,6 +65,17 @@ inline std::uint64_t resident_bytes() noexcept
         std::uint64_t pages = 0, resident = 0;
         std::ifstream("/proc/self/statm") >> pages >> resident;
         return resident * std::uint64_t(::sysconf(_SC_PAGESIZE));
+#endif
+}
+
+inline std::uint64_t physical_bytes() noexcept
+{
+#if defined(_WIN32)
+        MEMORYSTATUSEX s{};
+        s.dwLength = sizeof s;
+        return ::GlobalMemoryStatusEx(&s) ? s.ullTotalPhys : 0;
+#else
+        return std::uint64_t(::sysconf(_SC_PHYS_PAGES)) * std::uint64_t(::sysconf(_SC_PAGESIZE));
 #endif
 }
 

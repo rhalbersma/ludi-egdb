@@ -12,11 +12,18 @@
 # <file>, if given. On failure it writes <log> with .fail for .log: the date and time, "exit <status>" and the last 5
 # lines of the log; and exits with the command's status (128 + the signal for a command killed by one, as a shell
 # says). The .fail file of an earlier attempt is removed first, so that only the latest attempt counts.
+#
+# Asked to stop (Ctrl-C, SIGTERM) it waits for the command, which saves its work, if it can, and ends: that is no failure,
+# so no .fail file, and the status STOPPED. Ctrl-C reaches the command by itself, being in the same process group; a SIGTERM is passed on.
 
 import datetime
 import os
+import signal
 import subprocess
 import sys
+
+
+STOPPED = 75             # src/checkpoint.hpp: stopped_status
 
 
 def fail_path(log):
@@ -51,12 +58,26 @@ def main(argv):
         os.remove(fail)
     with open(log, 'wb') as out:
         try:
-            status = subprocess.run(command, stdout=out, stderr=subprocess.STDOUT, env=env).returncode
+            child, stopped = None, []
+
+            def stop(number, _):
+                stopped.append(number)
+                if number == signal.SIGTERM and child:
+                    child.terminate()
+
+            signal.signal(signal.SIGINT, stop)
+            signal.signal(signal.SIGTERM, stop)
+            child = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, env=env)
+            status = child.wait()
+            if stopped and status != 0:         # with its work saved or, a command that has nothing to save, killed
+                status = STOPPED
         except OSError as e:                    # no such program, not executable
             out.write(f'{command[0]}: {e.strerror}\n'.encode())
             status = 127
     if status < 0:
         status = 128 - status
+    if status == STOPPED:
+        sys.exit(status)
     if status != 0:
         with open(fail, 'w') as f:
             f.write(datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S') + '\n')
