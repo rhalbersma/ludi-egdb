@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / 'common' / 'site_template.html'
 REPO = 'https://github.com/rhalbersma/egdb-draughts'
-SITE = 'https://rhalbersma.github.io/egdb-draughts/'
+SITE = 'https://rhalbersma.github.io/ludi-egdb/'
 
 
 def esc(s):

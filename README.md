@@ -11,11 +11,11 @@ The databases were used to check, extend and refine the results of the 1988 Dutc
 on three kings against one on boards of every size, whose results were all found by hand.
 This page collects the programs, the tables and the most interesting findings.
 
-> **Companion sites** with clickable diagrams: [Strategie der 36 velden](https://rhalbersma.github.io/egdb-draughts/strategie_der_36_velden/) ·
-> [6×6 Is Strongly Solved](https://rhalbersma.github.io/egdb-draughts/6x6_is_strongly_solved/) ·
-> [8×8 Frisian Draughts Is a Draw](https://rhalbersma.github.io/egdb-draughts/8x8_frisian_draughts/) ·
-> [Drie tegen één is gemeen](https://rhalbersma.github.io/egdb-draughts/drie_tegen_een_is_gemeen/) ·
-> [English checkers 3 vs 2](https://rhalbersma.github.io/egdb-draughts/checkers/).
+> **Companion sites** with clickable diagrams: [Strategie der 36 velden](https://rhalbersma.github.io/ludi-egdb/strategie_der_36_velden/) ·
+> [6×6 Is Strongly Solved](https://rhalbersma.github.io/ludi-egdb/6x6_is_strongly_solved/) ·
+> [8×8 Frisian Draughts Is a Draw](https://rhalbersma.github.io/ludi-egdb/8x8_frisian_draughts/) ·
+> [Drie tegen één is gemeen](https://rhalbersma.github.io/ludi-egdb/drie_tegen_een_is_gemeen/) ·
+> [English checkers 3 vs 2](https://rhalbersma.github.io/ludi-egdb/checkers/).
 > The form of the analyses is taken from those by Wieger Wesselink on [10x10.org](https://10x10.org).
 >
 > **6×6 with men and kings**

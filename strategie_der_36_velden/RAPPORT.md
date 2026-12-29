@@ -121,7 +121,7 @@ bekend. Van Horssen loste het spel eerder **zwak** op: de waarde van de beginsta
 (Legale stellingen met hooguit 6 stukken per kant en wit aan zet, zoals Van Horssen telt.)
 
 Meer hierover, met de openingsboom en de langste winst per aantal stukken, staat op de site
-[*6×6 Is Strongly Solved*](https://rhalbersma.github.io/egdb-draughts/6x6_is_strongly_solved/nl/).
+[*6×6 Is Strongly Solved*](https://rhalbersma.github.io/ludi-egdb/6x6_is_strongly_solved/nl/).
 
 ### Hoofdstuk 6/7: de randslag-opening 1. 13-11 6-8 2. 11×6 2×9
 
