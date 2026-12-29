@@ -13,6 +13,7 @@ This page collects the programs, the tables and the most interesting findings.
 
 > **Companion sites** with clickable diagrams: [Strategie der 36 velden](https://rhalbersma.github.io/egdb-draughts/strategie_der_36_velden/) ·
 > [6×6 Is Strongly Solved](https://rhalbersma.github.io/egdb-draughts/6x6_is_strongly_solved/) ·
+> [8×8 Frisian Draughts Is a Draw](https://rhalbersma.github.io/egdb-draughts/8x8_frisian_draughts/) ·
 > [Drie tegen één is gemeen](https://rhalbersma.github.io/egdb-draughts/drie_tegen_een_is_gemeen/) ·
 > [English checkers 3 vs 2](https://rhalbersma.github.io/egdb-draughts/checkers/).
 > The form of the analyses is taken from those by Wieger Wesselink on [10x10.org](https://10x10.org).
@@ -28,6 +29,11 @@ This page collects the programs, the tables and the most interesting findings.
 > variation of Herm Jan Brascamp's *Strategie der 36 velden* (2016). The companion site follows the chapters of the
 > book with clickable moves and the database value of every position; the full report (Dutch) is
 > [`strategie_der_36_velden/RAPPORT.md`](strategie_der_36_velden/RAPPORT.md).
+>
+> **8×8 Frisian draughts**
+>
+> The start position is a draw, weakly solved by proof-number search above databases up to 5 pieces, and checked apart from
+> the search: [`8x8_frisian_draughts/`](8x8_frisian_draughts/).
 
 * [Programs](#programs)
 * [Conventions](#conventions)

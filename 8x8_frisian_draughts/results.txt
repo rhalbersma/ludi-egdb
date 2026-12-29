@@ -1,0 +1,10 @@
+# Frisian draughts, F(7,3), from W:W21-32:B1-12 with White to move, databases up to 5 pieces (solve.cpp)
+# first move of White, value for White, winning reply, positions in the check, ends in the databases, longest line of the proof
+22-17 D - 88856833 4546702 -
+23-18 D - 81926402 4176857 -
+23-19 D - 82748434 4214517 -
+24-20 D - 73741908 3962098 -
+21-17 L 9-13 11362914 1037874 125
+24-19 L 9-13 21672992 1587456 131
+22-18 L 9-13 23423779 1813254 133
+# White does not win: 46321319 positions in the check, 2518342 ends in the databases
