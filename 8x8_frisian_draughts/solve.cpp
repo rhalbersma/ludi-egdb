@@ -12,6 +12,7 @@
 // In the search a position already on the path is no win for the attacker. So a proof (pn = 0) never rests on a repetition and
 // holds whatever the path; a refutation may, and then carries a mark (taint) up to its ancestors.
 // The rules, the goal (a giveaway game too) and the board are those of the builder: compile it as tbgen/tbgen.cpp.
+// STORE wl: breakthrough, with the databases in one bit a position, made in memory first; plies are then to a database.
 // usage: solve STORE PIECES ATTACKER(0 white, 1 black) MIB THREADS SECONDS [FEN...]; several positions share the table
 #define main tbgen_main
 #include "tbgen.cpp"
@@ -81,6 +82,13 @@ int KING = std::getenv("KING") ? std::atoi(std::getenv("KING")) : 5;            
 bool gone(Pos const& p) { return (p.m[p.stm] | p.k[p.stm]).empty() || (BREAKTHROUGH && !(p.k[0] | p.k[1]).empty()); }
 // the game has ended, by that or for want of a move: the side to move wins in the giveaway game, else it loses
 bool ended_for_attacker(Pos const& p) { return (p.stm == attacker) == GIVEAWAY; }
+bool one_bit = false;                                     // the databases: win or loss in memory (tbgen/wl.hpp), or a store of the builder
+bool won_by_attacker(Pos const& p)
+{
+        if (!one_bit) { int const w = wdl_of(probe(p)); return (p.stm == attacker ? w : -w) == 2; }
+        u64 const w = u64(block_bits(p.m[0], 0)), b = u64(block_bits(p.m[1], 0));
+        return (p.stm == 0 ? wl::wins(w, b) : wl::wins(wl::turned(b), wl::turned(w))) == (p.stm == attacker);
+}
 struct Child { Pos p; Hk k; Val v; bool fixed; };
 
 struct Thread {
@@ -105,8 +113,7 @@ struct Thread {
                 if (gone(p)) { c.v = ended_for_attacker(p) ? WON : LOST; c.fixed = true; return; }
                 if (int(p.occ().size()) <= n_db) {
                         ++hits;
-                        int const w = wdl_of(probe(p));
-                        c.v = (p.stm == attacker ? w : -w) == 2 ? WON : LOST; c.fixed = true; return;
+                        c.v = won_by_attacker(p) ? WON : LOST; c.fixed = true; return;
                 }
                 for (Hk const& k : path) if (k.a == c.k.a && k.b == c.k.b) { c.v = LOST_PATH; c.fixed = true; return; }
                 if (look_up(c.k, c.v)) return;
@@ -182,7 +189,7 @@ struct Walk {
                 auto const value = [&](Pos const& c) -> int {                                                        // of a child: plies, or -1
                         if (gone(c)) return ended_for_attacker(c) ? 0 : -1;
                         if (int(c.occ().size()) > n_db && ludi_moves::moves(c).empty()) return ended_for_attacker(c) ? 0 : -1;
-                        if (int(c.occ().size()) <= n_db) { ++leaves; auto const v = probe(c); return (c.stm == attacker ? wdl_of(v) : -wdl_of(v)) == 2 ? int(shown_plies(plies(v))) : -1; }
+                        if (int(c.occ().size()) <= n_db) { ++leaves; return !won_by_attacker(c) ? -1 : one_bit ? 0 : int(shown_plies(plies(probe(c)))); }
                         return go(c);
                 };
                 if (any) {
@@ -208,7 +215,9 @@ int main(int argc, char** argv)
 {
         if (argc < 7) return 2;
         init_tables(); init_cc(); g_metric = Metric::dtm; g_granularity = Granularity::material;
-        n_db = std::atoi(argv[2]); open_store(argv[1], n_db); g_dir = argv[1]; g_frozen = true;
+        n_db = std::atoi(argv[2]); one_bit = std::string(argv[1]) == "wl";
+        if (one_bit) { if (wl::run(n_db, "") != 0) return 1; }
+        else { open_store(argv[1], n_db); g_dir = argv[1]; g_frozen = true; }
         attacker = std::atoi(argv[3]);
         u64 const mib = std::strtoull(argv[4], nullptr, 10); buckets = (mib << 20) / (WAYS * sizeof(Entry));
         u64 const bytes = buckets * WAYS * sizeof(Entry);
@@ -251,7 +260,7 @@ int main(int argc, char** argv)
         // -1: a win for the attacker, 1: held for good, 0: to be looked into
         auto const known = [&](Pos const& c) {
                 if (gone(c)) { ++n_ends; return ended_for_attacker(c) ? -1 : 1; }
-                if (int(c.occ().size()) <= n_db) { ++n_db_ends; int const w = wdl_of(probe(c)); return (c.stm == attacker ? w : -w) == 2 ? -1 : 1; }
+                if (int(c.occ().size()) <= n_db) { ++n_db_ends; return won_by_attacker(c) ? -1 : 1; }
                 if (ludi_moves::moves(c).empty()) { ++n_ends; return ended_for_attacker(c) ? -1 : 1; }
                 return 0;
         };
