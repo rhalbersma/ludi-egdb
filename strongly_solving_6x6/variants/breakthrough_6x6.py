@@ -34,7 +34,7 @@ def men(fen):
 
 def solve(args, game):
     exe, store = args.work / f'breakthrough_{game}', args.work / f'breakthrough_{game}.store'
-    subprocess.run([args.cxx, '-std=c++23', '-O2', '-march=native', '-DNDEBUG', f'-DEGDB_VARIANT=b_{game[:3]}', '-DEGDB_WIDTH=6',
+    subprocess.run([args.cxx, '-std=c++23', '-O2', '-march=native', '-DNDEBUG', f'-DEGDB_VARIANT={game[:2]}', '-DEGDB_WIDTH=6',
                     '-DEGDB_HEIGHT=6', *args.flags, str(HERE / 'breakthrough_6x6.cpp'), '-o', str(exe), '-lzstd', '-ltbb'], check=True)
     store.mkdir(exist_ok=True)
     for n in range(2, 2 * MEN + 1):
