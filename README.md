@@ -23,7 +23,8 @@ This page collects the programs, the tables and the most interesting findings.
 > strongly solve the game: every position with at most 6 pieces per side, 63.8 billion in all, with its exact distance to
 > the end. The start position is a draw ([`opening_6x6.md`](strongly_solving_6x6/international/opening_6x6.md); the
 > longest win per number of pieces is in [`longest_wins_6x6.txt`](strongly_solving_6x6/international/longest_wins_6x6.txt);
-> the code is in [`strongly_solving_6x6/`](strongly_solving_6x6/)). The databases also check every diagram and
+> the code is in [`strongly_solving_6x6/`](strongly_solving_6x6/)). The start position is also solved for eight other
+> draughts games and all ten giveaway games ([`variants_6x6.txt`](strongly_solving_6x6/variants/variants_6x6.txt)). The databases also check every diagram and
 > variation of Herm Jan Brascamp's *Strategie der 36 velden* (2016). The companion site follows the chapters of the
 > book with clickable moves and the database value of every position; the full report (Dutch) is
 > [`strategie_der_36_velden/RAPPORT.md`](strategie_der_36_velden/RAPPORT.md).

@@ -30,7 +30,8 @@ in het boek: veld 1 = b6, veld 16 = a1, en de lange lijn is 16-13-11-8-6-3. Wit 
   Syzygy-stijl, alleen winst/remise/verlies in 2 bits per stelling voor 9 en 10 stukken (25,7 miljard
   stellingen, 1 u 52 min), en daarna een volledige DTM-laag voor 10 stukken (18,4 miljard stellingen,
   1 byte per stelling, 18,4 GB) in een bestand op schijf dat via mmap wordt beschreven en gelezen, met
-  checkpoints na elke groep slices (66 min). De langste DTM tot en met 9 stukken is 100 ply.
+  checkpoints na elke groep slices (66 min). De langste DTM tot en met 9 stukken is 100 ply. Daarna zijn
+  ook alle stellingen met 11 en 12 stukken gebouwd, zodat elke legale stelling in de databases staat (63,8 miljard).
 * **Boven de vooraf gebouwde grens.**
   * Stellingen met dammen aan beide kanten gaan naar slices die op verzoek worden berekend.
   * Alle andere stellingen kunnen zich niet herhalen: wie geen dam heeft, moet elke zet een schijf

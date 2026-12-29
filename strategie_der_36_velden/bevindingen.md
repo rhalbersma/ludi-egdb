@@ -5,6 +5,9 @@ Herm Jan Brascamp, *Strategie der 36 velden* ([hijkendtc.nl](https://www.hijkend
 Elke stelling is opgezocht of uitgerekend tot het einde van de partij: winst, remise of verlies, met de
 afstand tot het einde in ply (DTM).
 
+**Internationaal dammen op het 6×6-bord is sterk opgelost:** van elke legale stelling, tot en met de beginstand met 12
+stukken, is de waarde bekend, met de exacte afstand tot het einde. De beginstand is remise.
+
 Herm Jan Brascamp schreef "dit werkje", zoals hij het zelf noemt, in het najaar van 2016, zonder computer. In de inleiding
 merkt hij op: "Een groot voordeel is natuurlijk, dat er geen damprogramma voor het 36-ruitenbord bestaat." Het gaat
 hem om "overmachtseindspelen": "De witte strategie is er op gericht, tot drie dammen te komen met behoud van de lange
@@ -59,17 +62,13 @@ databases op die enkele plaatsen verder kijken.
 
 ### De beginstand van 6×6 is remise
 
-Met de databases tot en met 10 stukken en de volledige openingsboom is de beginstand exact opgelost: remise
-(details en de tabel van alle 106 openingen van 3 ply in [`opening_6x6.md`](../strongly_solving_6x6/international/opening_6x6.md)).
+Met de databases tot en met 12 stukken is elke stelling exact opgelost, de beginstand inbegrepen: remise (de tabel van
+alle 106 openingen van 3 ply staat in [`opening_6x6.md`](../strongly_solving_6x6/international/opening_6x6.md)).
 Alle vijf eerste zetten van wit houden remise. Na 1. 13-11 6-8 2. 11×6 is het remise, maar 2. … 2×9?? (de
 randslag van hoofdstuk 7) verliest.
 
-Voor stellingen met 11 of 12 stukken waarin beide kanten een dam hebben, bestaat geen database. In de volledige
-openingsboom komen er 8.949 voor (vanaf ply 11). Ze worden niet weggelaten en niet weggesnoeid: ze krijgen het
-ruimst mogelijke interval (van verlies tot winst), verfijnd met hun eigen slagen, en minimax wordt met onder- en
-bovengrenzen over de hele boom teruggerekend. Voor de beginstand en voor alle stellingen tot en met ply 4,
-inclusief hun afstanden, vallen de grenzen samen: die waarden zijn bewezen, wat die onbekende stellingen ook
-waard zijn.
+Voordat de databases met 11 en 12 stukken er waren, was de openingsboom al bewezen met intervallen, boven de databases
+tot en met 10 stukken. Die waarden komen op alle 349 stellingen tot en met ply 4 met de volledige databases overeen.
 
 ### Eerdere oplossingen: Halbersma (2011) en Van Horssen (2018)
 
@@ -109,29 +108,20 @@ stelling uit het boek.
 
 ### Hoe ver is 6×6 opgelost?
 
-In de termen van Allis (1994) is 6×6 hiermee, net als bij Van Horssen, **zwak opgelost**: de waarde van de
-beginstand is bewezen, met een strategie om die te halen. **Sterk opgelost** zou betekenen dat de waarde van elke
-legale stelling bekend is. Zover is het niet, maar inhoudelijk ligt er veel meer vast dan bij een zwakke oplossing
-gebruikelijk is:
+In de termen van Allis (1994) is internationaal dammen op 6×6 **sterk opgelost**: de waarde van elke legale stelling is
+bekend. Van Horssen loste het spel eerder **zwak** op: de waarde van de beginstand, met een strategie om die te halen.
 
 | | Stellingen | Status |
 |---|---|---|
 | Tot en met 10 stukken | 18.379.036.017 | sterk opgelost, met exacte afstand tot het einde (DTM) |
-| 11–12 stukken, hooguit één kant dammen: de volledige openings-DAG | 193.708 | 188.103 (97%) bewezen; open: 2.008 ≥D, 578 ≤D, 3.019 ? |
-| Alle overige stellingen met 11 of 12 stukken | ca. 45,5 miljard, waarvan 44,5 miljard met dammen aan beide kanten | onbekend |
+| 11 stukken | 22.071.836.160 | sterk opgelost, met exacte afstand tot het einde (DTM) |
+| 12 stukken | 23.385.567.744 | sterk opgelost, met exacte afstand tot het einde (DTM) |
+| Samen | 63.836.439.921 | sterk opgelost |
 
 (Legale stellingen met hooguit 6 stukken per kant en wit aan zet, zoals Van Horssen telt.)
 
-De open stellingen in de DAG hangen allemaal af van de 5.101 bladeren met 11 of 12 stukken en dammen aan beide
-kanten waarvan de waarde ook na één ply niet vastligt. Achter die bladeren ligt geen handvol stellingen: een
-verkenning vanaf die bladeren vond meer dan 5 miljoen verschillende bereikbare stellingen met dammen aan beide kanten
-voordat ik hem stopte, vooral eindspelen met alleen dammen, zoals 6 dammen tegen 5 (alleen al 14.702.688 legale
-stellingen). Sterk oplossen vraagt dus de databases voor 11 en 12 stukken met dammen aan beide kanten: bijna
-tweeënhalf keer zoveel stellingen als alle stellingen tot en met 10 stukken samen. De getallen komen uit
-[`opening_strength_6x6.py`](../strongly_solving_6x6/international/opening_strength_6x6.py).
-
-Kort gezegd: formeel zwak opgelost, inhoudelijk sterk tot en met 10 stukken, met een openingsboom die voor 97% is
-bewezen en een exacte afstand tot het einde voor de beginstand en alle stellingen tot en met ply 4.
+Meer hierover, met de openingsboom en de langste winst per aantal stukken, staat op de site
+[*6×6 Is Strongly Solved*](https://rhalbersma.github.io/egdb-draughts/6x6_is_strongly_solved/nl/).
 
 ### Hoofdstuk 6/7: de randslag-opening 1. 13-11 6-8 2. 11×6 2×9
 

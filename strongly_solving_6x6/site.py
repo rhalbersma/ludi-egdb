@@ -47,6 +47,12 @@ GAMES = {
 
 TITLE = '6×6 Is Strongly Solved'
 
+# the games of variants/variants_6x6.txt: (Dutch, English)
+VARIANTS = {'international': ('Internationaal', 'International'), 'killer': ('Killer', 'Killer'), 'frisian': ('Fries', 'Frisian'),
+            'pool': ('Pool', 'Pool'), 'russian': ('Russisch', 'Russian'), 'thai': ('Thais', 'Thai'),
+            'czech': ('Tsjechisch', 'Czech'), 'spanish': ('Spaans', 'Spanish'), 'italian': ('Italiaans', 'Italian'),
+            'checkers': ('Checkers', 'Checkers')}
+
 # international draughts, in chapters with one page per section: (Dutch, English, [(file, Dutch, English)])
 CHAPTERS = [
     ('Internationaal dammen', 'International draughts', [
@@ -126,12 +132,49 @@ class Site:
                 + (f'<a href="{secs[0][0]}">{esc(secs[0][1] if self.lang == "nl" else secs[0][2])}</a>' if len(secs) == 1 else
                    '<ul class="sub">' + ''.join(f'<li><a href="{f}">{esc(nl if self.lang == "nl" else en)}</a></li>' for f, nl, en in secs)
                    + '</ul>') + '</li>' for c, (_, _, secs) in enumerate(CHAPTERS)) + '</ul>',
+            self.variants(),
             t(f'<p>Het eerste gebruik van deze databases was de controle van Herm Jan Brascamps <em>Strategie der 36 '
               f'velden</em>, met <a href="../../strategie_der_36_velden/">een eigen site</a>.</p>',
               f'<p>The first use of these databases was checking Herm Jan Brascamp\'s <em>Strategie der 36 velden</em>, '
               f'with <a href="../strategie_der_36_velden/en/">a site of its own</a>.</p>'),
             f'<p class="src">' + t('De programma\'s en databases', 'The programs and databases') + f': <a href="{REPO}">{REPO}</a>.</p>']
         self.write('index.html', '\n'.join(body), pg)
+
+    def variants(self):
+        """the value of the start position in ten games and their giveaways (variants/variants_6x6.txt, from solve_6x6.py)"""
+        t = self.t
+        rows = ''
+        for line in (HERE / 'variants' / 'variants_6x6.txt').read_text().splitlines():
+            game, regular, _, _, giveaway, _, _ = line.split()
+            rows += f'<tr><td>{VARIANTS[game][0 if self.lang == "nl" else 1]}</td><td>{val(regular)}</td><td>{val(giveaway)}</td></tr>'
+        return (t(
+            '<h2 id="games">Twintig spellen vanuit dezelfde beginstand</h2><p>De beginstand is ook opgelost voor acht andere '
+            'damspellen, en voor alle tien spellen als weggeefspel, waarin wint wie geen zet meer heeft:</p>',
+            '<h2 id="games">Twenty games from the same start position</h2><p>The start position is also solved for eight other '
+            'draughts games, and for all ten as a giveaway game, in which the side without a move wins:</p>')
+            + f'<table class="tbl"><tr><th>{t("Spel", "Game")}</th><th>{t("Gewoon", "Regular")}</th><th>{t("Weggeven", "Giveaway")}</th></tr>{rows}</table>'
+            + t('<p class="note"><span class="val v-win">W</span> = de partij die begint wint, <span class="val v-loss">L</span> = '
+                'zij verliest, <span class="val v-draw">D</span> = remise; het getal is het aantal ply tot het einde (bij weggeven is een winst even en een '
+                'verlies oneven: de winnaar heeft geen zet meer).</p>'
+                '<p>Internationaal dammen en checkers zijn sterk opgelost. De andere achttien spellen zijn <strong>zwak</strong> '
+                'opgelost: alleen de waarde van de beginstand is bewezen. Rein Halbersma vond alle twintig uitkomsten in oktober '
+                '2011 met alpha-beta, zonder databases en zonder rekening te houden met graph-history-interactie, en publiceerde '
+                'ze in 2017 op het <a href="https://damforum.nl/viewtopic.php?p=118055#p118055">World Draughts Forum</a>. '
+                'Jan-Jaap van Horssen <a href="van-horssen.html">bewees</a> de remises van internationaal dammen en checkers. Nu zijn ze '
+                'alle twintig bewezen, met proof-number search zonder dat probleem en databases tot en met 4 stukken '
+                f'(<a href="{REPO}/tree/main/strongly_solving_6x6/variants"><code>solve_6x6</code></a>), en ze zijn '
+                'precies gelijk aan die van 2011.</p>',
+                '<p class="note"><span class="val v-win">W</span> = the side that moves first wins, <span class="val v-loss">L</span> = '
+                'it loses, <span class="val v-draw">D</span> = a draw; the number is the number of plies to the end (in giveaway a win is even and a '
+                'loss odd: the winner has no move left).</p>'
+                '<p>International draughts and checkers are strongly solved. The other eighteen games are solved '
+                '<strong>weakly</strong>: only the value of the start position is proven. Rein Halbersma found all twenty results '
+                'in October 2011 with alpha-beta, without databases and disregarding graph-history interaction, and published '
+                'them in 2017 on the <a href="https://damforum.nl/viewtopic.php?p=118055#p118055">World Draughts Forum</a>. '
+                'Jan-Jaap van Horssen <a href="van-horssen.html">proved</a> the draws of international draughts and checkers. Now all twenty are '
+                'proven, by proof-number search without that problem and databases up to 4 pieces '
+                f'(<a href="{REPO}/tree/main/strongly_solving_6x6/variants"><code>solve_6x6</code></a>), and they are '
+                'exactly those of 2011.</p>'))
 
     def strength(self):
         """the strong solution: every position up to 12 pieces"""
