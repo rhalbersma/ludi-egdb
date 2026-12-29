@@ -37,22 +37,43 @@ Hk key(Pos const& p)
         for (int s : { 0, 1 }) z = z << 9 | u64(p.streak.king(s) * 4 + p.streak.moves(s));
         return { mixer(mixer(mixer(x + 0x9E3779B97F4A7C15ull) ^ y) + z), mixer(mixer(mixer(y ^ 0xC2B2AE3D27D4EB4Full) + x) ^ (z * 0x9E3779B97F4A7C15ull)) };
 }
-// 28 bits pn, 28 bits dn, 1 mark, 7 bits of the logarithm of the work (times 2)
-struct Entry { std::atomic<u64> k, d; };
-constexpr int WAYS = 6;                                                                                       // entries per bucket
+// One word: 38 bits of the key, 5 bits of the logarithm of the work, 1 mark, 10 bits pn, 10 bits dn. A number is exact below 128 and
+// then rounded up to 64 steps an octave, so a number that reached its threshold still does when it is read back. A decided entry
+// has a zero for one number, and in the place of the other, which is infinite, ten more bits of the key.
+using Entry = std::atomic<u64>;
+constexpr int WAYS = 8;                                                                                       // entries per bucket: a cache line
 Entry* tt; u64 buckets; std::atomic<u64> filled{ 0 };
-u64 pack(Val v, unsigned w) { return u64(v.pn == OO ? OO - 1 : v.pn) | u64(v.dn == OO ? OO - 1 : v.dn) << 28 | u64(v.taint) << 56 | u64(w) << 57; }
+constexpr u64 squeeze(u32 x)
+{
+        if (x < 128) return x;
+        int const o = std::bit_width(x) - 7; u64 const m = (u64(x) + (1u << o) - 1) >> o;                        // 64...128
+        return std::min<u64>(64 * u64(o) + m, 1023);
+}
+constexpr u32 stretch(u64 c) { return c < 128 ? u32(c) : u32(64 + c % 64) << (c / 64 - 1); }
+static_assert([] { for (u32 x = 1; x < 1 << 20; x += 1 + x / 1000) if (stretch(squeeze(x)) < x || stretch(squeeze(x)) > x + x / 32 || squeeze(stretch(squeeze(x))) != squeeze(x)) return false; return true; }());
+u64 more_key(Hk k) { return 1 + (k.b & 0xFFFFF) % 1023; }
+u64 pack(Hk k, Val v, unsigned w)
+{
+        u64 const pn = v.pn == 0 ? 0 : v.dn == 0 ? more_key(k) : squeeze(v.pn), dn = v.pn == 0 ? more_key(k) : v.dn == 0 ? 0 : squeeze(v.dn);
+        return k.b >> 26 << 26 | u64(std::min(w, 31u)) << 21 | u64(v.taint) << 20 | dn << 10 | pn;
+}
+unsigned work_of(u64 d) { return unsigned(d >> 21 & 31); }
+bool same(u64 d, Hk k)
+{
+        if ((d ^ k.b) >> 26 || !d) return false;
+        u64 const pn = d & 1023, dn = d >> 10 & 1023;
+        return pn && dn ? true : (pn | dn) == more_key(k);
+}
 Val unpack(u64 d)
 {
-        Val v{ u32(d & (OO - 1)), u32(d >> 28 & (OO - 1)), (d >> 56 & 1) != 0 };
-        if (v.pn == 0) v.dn = OO; else if (v.dn == 0) v.pn = OO;
-        return v;
+        u64 const pn = d & 1023, dn = d >> 10 & 1023;
+        return { !pn ? 0 : !dn ? OO : stretch(pn), !dn ? 0 : !pn ? OO : stretch(dn), (d >> 20 & 1) != 0 };
 }
 Entry* bucket(Hk k) { return tt + u64((static_cast<unsigned __int128>(k.a) * buckets) >> 64) * WAYS; }
 bool look_up(Hk k, Val& v)
 {
         Entry* e = bucket(k);
-        for (int i = 0; i < WAYS; ++i) { u64 const d = e[i].d.load(std::memory_order_relaxed); if (d && (e[i].k.load(std::memory_order_relaxed) ^ d) == k.b) { v = unpack(d); return true; } }
+        for (int i = 0; i < WAYS; ++i) { u64 const d = e[i].load(std::memory_order_relaxed); if (same(d, k)) { v = unpack(d); return true; } }
         return false;
 }
 void keep(Hk k, Val v, u64 work)
@@ -60,14 +81,13 @@ void keep(Hk k, Val v, u64 work)
         unsigned w = unsigned(std::bit_width(work)); if (v.pn == 0 || v.dn == 0) w += 2;                  // a decided one is worth more
         Entry* e = bucket(k); int at = 0; unsigned least = 1000;
         for (int i = 0; i < WAYS; ++i) {
-                u64 const d = e[i].d.load(std::memory_order_relaxed);
+                u64 const d = e[i].load(std::memory_order_relaxed);
                 if (!d) { if (least) { at = i; least = 0; } continue; }
-                if ((e[i].k.load(std::memory_order_relaxed) ^ d) == k.b) { if (unpack(d).pn == 0) return; at = i; w = std::max(w, unsigned(d >> 57)); least = 0; break; }
-                if (unsigned(d >> 57) < least) { least = unsigned(d >> 57); at = i; }
+                if (same(d, k)) { if (unpack(d).pn == 0) return; at = i; w = std::max(w, work_of(d)); least = 0; break; }
+                if (work_of(d) < least) { least = work_of(d); at = i; }
         }
-        u64 const d = pack(v, w);
-        if (!e[at].d.load(std::memory_order_relaxed)) filled.fetch_add(1, std::memory_order_relaxed);
-        e[at].k.store(k.b ^ d, std::memory_order_relaxed); e[at].d.store(d, std::memory_order_relaxed);
+        if (!e[at].load(std::memory_order_relaxed)) filled.fetch_add(1, std::memory_order_relaxed);
+        e[at].store(pack(k, v, w), std::memory_order_relaxed);
 }
 constexpr std::size_t BUSY = 1 << 20;
 std::array<std::atomic<std::uint8_t>, BUSY> busy;
