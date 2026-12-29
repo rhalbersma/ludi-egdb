@@ -76,10 +76,20 @@ details.onpage a { margin-right: 12px; white-space: nowrap; }
   max-width: 1180px; margin: 0 auto; padding: 24px 16px 64px; }
 .side { position: sticky; top: calc(var(--hh, 44px) + 16px); align-self: start; }
 #board svg { width: 100%; height: auto; display: block; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
-.buttons { display: flex; gap: 8px; margin: 10px 0; }
+.buttons { display: flex; gap: 8px; margin: 10px 0; position: relative; }
+.bmenu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 5; min-width: 240px; padding: 4px; background: var(--bg);
+  border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.18); font: 14px system-ui, sans-serif; }
+.bmenu[hidden] { display: none; }
+.buttons .bmenu button { display: flex; align-items: center; gap: 10px; width: 100%; flex: none; padding: 6px 8px; font: inherit;
+  text-align: left; border: 0; border-radius: 6px; background: none; }
+.buttons .bmenu button:hover { background: var(--panel); }
+.buttons .bmenu button.on { background: var(--active); }
+.bmenu .ic { display: inline-flex; justify-content: center; min-width: 40px; font-size: 13px; }
+.bmenu .ic svg { width: 14px; height: 14px; fill: currentColor; }
 .buttons button { flex: 1; padding: 6px 0; font: 16px system-ui, sans-serif; color: var(--fg); background: var(--panel);
   border: 1px solid var(--rule); border-radius: 6px; cursor: pointer; }
 .buttons button:hover { border-color: var(--muted); }
+.buttons button.on { background: var(--active); }
 .buttons button svg { width: 14px; height: 14px; display: block; margin: 0 auto; fill: currentColor; }
 /* tooltips above the buttons, in the language of the page */
 .buttons button { position: relative; }
@@ -121,6 +131,9 @@ figure { float: right; margin: 4px 0 12px 20px; text-align: center; }
 figure .smallboard { width: 150px; }
 .diag figure { clear: right; width: 210px; }            /* the diagrams of a section below each other, not side by side */
 figcaption { font: 13px system-ui, sans-serif; color: var(--muted); margin-top: 4px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 16px 12px; clear: both; margin: 16px 0; }
+.grid figure { float: none; margin: 0; }                /* diagrams in reading order, aligned in rows */
+.grid figure a.diagram { display: inline-block; }   /* each board centred over its caption (the figure centres its text) */
 p.var { margin: 10px 0; }
 .verdict { font: 13px system-ui, sans-serif; padding: 1px 7px; border-radius: 10px; margin-left: 6px; white-space: nowrap; }
 .verdict.ok { background: rgba(60,140,60,.15); }
@@ -157,6 +170,16 @@ pre.tbl { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; background: 
 table.tbl { border-collapse: collapse; font: 14px/1.4 system-ui, sans-serif; margin: 10px 0; display: block; max-width: 100%; overflow-x: auto; }   /* a wide table scrolls within itself, the page keeps the width of the screen */
 table.tbl th, table.tbl td { border-bottom: 1px solid var(--rule); padding: 4px 10px 4px 0; text-align: left; vertical-align: top; }
 table.tbl th { color: var(--muted); font-weight: 600; }
+table.results th, table.results td { text-align: center; padding: 4px 8px; white-space: nowrap; }   /* results per board: numbers in aligned columns */
+.res-win, .res-diag, .res-draw { padding: 1px 5px; border-radius: 4px; }   /* results: the default hues of ggplot2 as light backgrounds */
+.res-win { background: rgba(0, 186, 56, 0.22); }     /* #00BA38: won */
+.res-diag { background: rgba(97, 156, 255, 0.28); }  /* #619CFF: won with the long diagonal(s) */
+.res-draw { background: rgba(248, 118, 109, 0.28); } /* #F8766D: drawn */
+.v-win, .v-draw, .v-loss { padding: 0 4px; border-radius: 4px; color: var(--fg); }   /* values for the mover, same hues */
+.v-win { background: rgba(0, 186, 56, 0.22); }      /* won */
+.v-draw { background: rgba(97, 156, 255, 0.28); }   /* drawn */
+.v-loss { background: rgba(248, 118, 109, 0.28); }  /* lost */
+.panel .v-win, .panel .v-draw, .panel .v-loss { padding: 0 4px; }
 .hub { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin: 20px 0; }
 .hub a.card { display: block; border: 1px solid var(--rule); border-radius: 8px; padding: 14px 16px; background: var(--panel);
   color: var(--fg); text-decoration: none; }
@@ -182,7 +205,7 @@ table.tbl th { color: var(--muted); font-weight: 600; }
 </style>
 </head>
 <body>
-<header><a class="brand" href="index.html">Strategie der 36 velden</a><details class="menu"><summary>Hoofdstukken</summary><nav class="menu-panel"><a href="index.html" aria-current="page">Overzicht</a><div class="mh">Hoofdstuk 1</div><a href="h1.html">1 Inleiding</a><div class="mh">Hoofdstuk 2</div><a href="h2.html">2 De lange lijn</a><div class="mh">Hoofdstuk 3</div><a href="h3.html">3 Een hinderlijke schijf</a><a href="h3-3.html">3.3 Moeizame remise en luchtig slot</a><div class="mh">Hoofdstuk 4</div><a href="h4.html">4 Een zwarte schijf op 15 en een zwarte dam</a><div class="mh">Hoofdstuk 5 · Scouppe</div><a href="h5a.html">5a Scouppe I</a><a href="h5b.html">5b Scouppe Trucs</a><a href="h5c.html">5c Scouppe: Dam op 17</a><a href="h5d.html">5d Compositie op finesse 5</a><div class="mh">Hoofdstuk 6 · Opgaven</div><a href="h6a.html">6a Intermezzo: acht opgaven (sectie 6.1)</a><a href="h6b.html">6b Zwaar manoeuvreren (sectie 6.2)</a><div class="mh">Hoofdstuk 7</div><a href="h7.html">7 De randslag-opening</a><div class="mh">Hoofdstuk 6 · Oplossingen</div><a href="h6a-opl.html">6a Oplossingen (sectie 6.1)</a><a href="h6-opl1.html">Oplossingen zwaar manoeuvreren I</a><a href="h6-opl2.html">Oplossingen zwaar manoeuvreren II</a><a href="h6-opl3.html">Oplossingen zwaar manoeuvreren III</a><div class="mh">Hoofdstuk 7 · Vervolg</div><a href="h7-2.html">7.2 De derde zet</a><a href="h7-3.html">7.3 De vierde zet</a><a href="h7-4.html">7.4 Naar voren</a><a href="h7-5.html">7.5 Achteruit</a><a href="h7-6.html">7.6 Een dijk van een stand</a><a href="h7-7.html">7.7 Conclusie</a><div class="mh">Hoofdstuk 8</div><a href="h8.html">8.0 Een schijf op 4</a><div class="mh">Hoofdstuk 9</div><a href="h9.html">9.0 Het taaie eindspel</a></nav></details><a href="https://www.hijkendtc.nl/strategie-der-36-velden-hjb/">Origineel ↗</a><a href="../nl/index.html">Alle sites</a><span class="langs"><span class="flag cur" title="Nederlands" aria-current="true"><svg viewBox="0 0 9 6" aria-hidden="true"><rect width="9" height="6" fill="#21468B"/><rect width="9" height="4" fill="#fff"/><rect width="9" height="2" fill="#AE1C28"/></svg></span><a class="flag" href="en/index.html" hreflang="en" lang="en" data-setlang="en" title="English" aria-label="English"><svg viewBox="0 0 60 30" aria-hidden="true"><clipPath id="uk-t"><path d="M30,15h30v15zv15h-30zh-30v-15zv-15h30z"/></clipPath><path d="M0,0v30h60v-30z" fill="#012169"/><path d="M0,0L60,30M60,0L0,30" stroke="#fff" stroke-width="6"/><path d="M0,0L60,30M60,0L0,30" clip-path="url(#uk-t)" stroke="#C8102E" stroke-width="4"/><path d="M30,0v30M0,15h60" stroke="#fff" stroke-width="10"/><path d="M30,0v30M0,15h60" stroke="#C8102E" stroke-width="6"/></svg></a></span></header>
+<header><a class="brand" href="index.html">Strategie der 36 velden</a><details class="menu"><summary>Hoofdstukken</summary><nav class="menu-panel"><a href="index.html" aria-current="page">Overzicht</a><div class="mh">Hoofdstuk 1</div><a href="h1.html">1 Inleiding</a><div class="mh">Hoofdstuk 2</div><a href="h2.html">2 De lange lijn</a><div class="mh">Hoofdstuk 3</div><a href="h3.html">3 Een hinderlijke schijf</a><a href="h3-3.html">3.3 Moeizame remise en luchtig slot</a><div class="mh">Hoofdstuk 4</div><a href="h4.html">4 Een zwarte schijf op 15 en een zwarte dam</a><div class="mh">Hoofdstuk 5 · Scouppe</div><a href="h5a.html">5a Scouppe I</a><a href="h5b.html">5b Scouppe Trucs</a><a href="h5c.html">5c Scouppe: Dam op 17</a><a href="h5d.html">5d Compositie op finesse 5</a><div class="mh">Hoofdstuk 6 · Intermezzo</div><a href="h6a.html">6 Intermezzo: acht opgaven</a><a href="h6b.html">6.2 Zwaar manoeuvreren</a><a href="h6a-opl.html">6.3 Oplossingen</a><a href="h6-opl1.html">6.4 Oplossingen 2: zwaar manoeuvreren</a><a href="h6-opl2.html">6.5 Oplossingen 3: de stand waar alles om draait</a><a href="h6-opl3.html">6.6 Oplossingen 4: toegift. Nog steeds zwaar manoeuvreren</a><div class="mh">Hoofdstuk 7 · De randslag-opening</div><a href="h7.html">7 De randslag-opening</a><a href="h7-2.html">7.2 De derde zet</a><a href="h7-3.html">7.3 De vierde zet</a><a href="h7-4.html">7.4 Naar voren</a><a href="h7-5.html">7.5 Achteruit</a><a href="h7-6.html">7.6 Een dijk van een stand</a><a href="h7-7.html">7.7 Conclusie</a><div class="mh">Hoofdstuk 8</div><a href="h8.html">8.0 Een schijf op 4</a><div class="mh">Hoofdstuk 9</div><a href="h9.html">9.0 Het taaie eindspel</a></nav></details><a href="https://www.hijkendtc.nl/strategie-der-36-velden-hjb/">Origineel ↗</a><a href="../nl/index.html">Alle sites</a><span class="langs"><span class="flag cur" title="Nederlands" aria-current="true"><svg viewBox="0 0 9 6" aria-hidden="true"><rect width="9" height="6" fill="#21468B"/><rect width="9" height="4" fill="#fff"/><rect width="9" height="2" fill="#AE1C28"/></svg></span><a class="flag" href="en/index.html" hreflang="en" lang="en" data-setlang="en" title="English" aria-label="English"><svg viewBox="0 0 60 30" aria-hidden="true"><clipPath id="uk-t"><path d="M30,15h30v15zv15h-30zh-30v-15zv-15h30z"/></clipPath><path d="M0,0v30h60v-30z" fill="#012169"/><path d="M0,0L60,30M60,0L0,30" stroke="#fff" stroke-width="6"/><path d="M0,0L60,30M60,0L0,30" clip-path="url(#uk-t)" stroke="#C8102E" stroke-width="4"/><path d="M30,0v30M0,15h60" stroke="#fff" stroke-width="10"/><path d="M30,0v30M0,15h60" stroke="#C8102E" stroke-width="6"/></svg></a></span></header>
 <div class="wrap">
   <aside class="side">
     <div id="board"></div>
@@ -192,8 +215,12 @@ table.tbl th { color: var(--muted); font-weight: 600; }
       <button id="play" data-tip="Variant afspelen / pauzeren" aria-label="Variant afspelen / pauzeren"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11L13.5 8z"/></svg></button>
       <button id="fwd" data-tip="Volgende stelling (→)" aria-label="Volgende stelling (→)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5 11 8l-5.5 5.5" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></button>
       <button id="end" data-tip="Einde van de variant (End)" aria-label="Einde van de variant (End)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3v10l9-5z"/><rect x="12" y="3" width="2" height="10"/></svg></button>
-      <button id="nums" data-tip="Veldnamen op het bord aan/uit" aria-label="Veldnamen op het bord aan/uit">#</button>
-      <button id="nota" data-tip="Wissel tussen numerieke (1, 2, …) en algebraïsche (a1, b2, …) notatie" aria-label="Wissel tussen numerieke (1, 2, …) en algebraïsche (a1, b2, …) notatie">1…18</button>
+      <button id="more" data-tip="Bordinstellingen" aria-label="Bordinstellingen" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="2" rx="1"/><rect x="2" y="7" width="12" height="2" rx="1"/><rect x="2" y="11" width="12" height="2" rx="1"/></svg></button>
+      <div class="bmenu" id="bmenu" role="menu" hidden>
+        <button id="flip" role="menuitemcheckbox"><span class="ic"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 6.5A5.2 5.2 0 0 0 3.6 4.4M3 9.5a5.2 5.2 0 0 0 9.4 2.1" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M1.6 2.2 2.4 7l4.4-1.9zM14.4 13.8 13.6 9l-4.4 1.9z"/></svg></span>Draai het bord</button>
+        <button id="nums" role="menuitemcheckbox"><span class="ic">#</span>Veldnamen op het bord aan/uit</button>
+        <button id="nota" role="menuitem"><span class="ic" id="notalab">1…18</span>Wissel tussen numerieke (1, 2, …) en algebraïsche (a1, b2, …) notatie</button>
+      </div>
     </div>
     <div class="panel" id="panel"></div>
   </aside>
@@ -201,23 +228,22 @@ table.tbl th { color: var(--muted); font-weight: 600; }
 <h1>Strategie der 36 velden</h1>
 <figure><a class="diagram" href="#" data-i="0"><div class="smallboard" data-g="6x6" data-fen="W:W13,14,15,16,17,18:B1,2,3,4,5,6"></div></a><figcaption>de beginstand</figcaption></figure>
 <p>Herm Jan Brascamp, <em>Strategie der 36 velden</em> (<a href="https://www.hijkendtc.nl/strategie-der-36-velden-hjb/">hijkendtc.nl</a>), 24 secties met ruim 100 diagrammen, systematisch nagerekend met exacte databases voor het 6×6-bord. Elke stelling is opgezocht of uitgerekend tot het einde van de partij: winst, remise of verlies, met de afstand tot het einde in ply (DTM).</p>
+<p><strong>Internationaal dammen op het 6×6-bord is sterk opgelost:</strong> van elke legale stelling, tot en met de beginstand met 12 stukken, is de waarde bekend, met de exacte afstand tot het einde. De beginstand is remise.</p>
 <p>Herm Jan Brascamp schreef "dit werkje", zoals hij het zelf noemt, in het najaar van 2016, zonder computer. In de inleiding merkt hij op: "Een groot voordeel is natuurlijk, dat er geen damprogramma voor het 36-ruitenbord bestaat." Het gaat hem om "overmachtseindspelen": "De witte strategie is er op gericht, tot drie dammen te komen met behoud van de lange lijn. Zwart probeert de lange lijn te veroveren of de doorgang van de witte schijven te belemmeren."</p>
 <h2>Hoofdstukken</h2>
-<p>In de volgorde van de website van het boek. Elk hoofdstuk toont de diagrammen met de claims van het boek, de varianten en de weerleggingen; het menu <em>Hoofdstukken</em> bovenaan brengt je overal heen.</p>
+<p>Per hoofdstuk, met de sectienummers van de website van het boek. Elk hoofdstuk toont de diagrammen met de claims van het boek, de varianten en de weerleggingen; het menu <em>Hoofdstukken</em> bovenaan brengt je overal heen.</p>
 <ul class="toc">
 <li><span class="h">Hoofdstuk 1</span><a href="h1.html">Inleiding</a></li>
 <li><span class="h">Hoofdstuk 2</span><a href="h2.html">De lange lijn</a></li>
 <li><span class="h">Hoofdstuk 3</span><ul class="sub"><li><a href="h3.html">3 Een hinderlijke schijf</a></li><li><a href="h3-3.html">3.3 Moeizame remise en luchtig slot</a></li></ul></li>
 <li><span class="h">Hoofdstuk 4</span><a href="h4.html">Een zwarte schijf op 15 en een zwarte dam</a></li>
 <li><span class="h">Hoofdstuk 5 · Scouppe</span><ul class="sub"><li><a href="h5a.html">5a Scouppe I</a></li><li><a href="h5b.html">5b Scouppe Trucs</a></li><li><a href="h5c.html">5c Scouppe: Dam op 17</a></li><li><a href="h5d.html">5d Compositie op finesse 5</a></li></ul></li>
-<li><span class="h">Hoofdstuk 6 · Opgaven</span><ul class="sub"><li><a href="h6a.html">6a Intermezzo: acht opgaven (sectie 6.1)</a></li><li><a href="h6b.html">6b Zwaar manoeuvreren (sectie 6.2)</a></li></ul></li>
-<li><span class="h">Hoofdstuk 7</span><a href="h7.html">De randslag-opening</a></li>
-<li><span class="h">Hoofdstuk 6 · Oplossingen</span><ul class="sub"><li><a href="h6a-opl.html">6a Oplossingen (sectie 6.1)</a></li><li><a href="h6-opl1.html">Oplossingen zwaar manoeuvreren I</a></li><li><a href="h6-opl2.html">Oplossingen zwaar manoeuvreren II</a></li><li><a href="h6-opl3.html">Oplossingen zwaar manoeuvreren III</a></li></ul></li>
-<li><span class="h">Hoofdstuk 7 · Vervolg</span><ul class="sub"><li><a href="h7-2.html">7.2 De derde zet</a></li><li><a href="h7-3.html">7.3 De vierde zet</a></li><li><a href="h7-4.html">7.4 Naar voren</a></li><li><a href="h7-5.html">7.5 Achteruit</a></li><li><a href="h7-6.html">7.6 Een dijk van een stand</a></li><li><a href="h7-7.html">7.7 Conclusie</a></li></ul></li>
+<li><span class="h">Hoofdstuk 6 · Intermezzo</span><ul class="sub"><li><a href="h6a.html">6 Intermezzo: acht opgaven</a></li><li><a href="h6b.html">6.2 Zwaar manoeuvreren</a></li><li><a href="h6a-opl.html">6.3 Oplossingen</a></li><li><a href="h6-opl1.html">6.4 Oplossingen 2: zwaar manoeuvreren</a></li><li><a href="h6-opl2.html">6.5 Oplossingen 3: de stand waar alles om draait</a></li><li><a href="h6-opl3.html">6.6 Oplossingen 4: toegift. Nog steeds zwaar manoeuvreren</a></li></ul></li>
+<li><span class="h">Hoofdstuk 7 · De randslag-opening</span><ul class="sub"><li><a href="h7.html">7 De randslag-opening</a></li><li><a href="h7-2.html">7.2 De derde zet</a></li><li><a href="h7-3.html">7.3 De vierde zet</a></li><li><a href="h7-4.html">7.4 Naar voren</a></li><li><a href="h7-5.html">7.5 Achteruit</a></li><li><a href="h7-6.html">7.6 Een dijk van een stand</a></li><li><a href="h7-7.html">7.7 Conclusie</a></li></ul></li>
 <li><span class="h">Hoofdstuk 8</span><a href="h8.html">Een schijf op 4</a></li>
 <li><span class="h">Hoofdstuk 9</span><a href="h9.html">Het taaie eindspel</a></li>
 </ul>
-<h2>De opening</h2><p>Met de databases tot en met 12 stukken is 6×6 sterk opgelost: van elke stelling is de waarde bekend, met de exacte afstand tot het einde. De beginstand is <a href="../6x6_is_strongly_solved/nl/international.html">remise; de volledige openingsboom tot 4 ply</a> staat op de site <em>6×6 Is Strongly Solved</em>.</p>
+<h2>De opening</h2><p>Met de databases tot en met 12 stukken is internationaal dammen op 6×6 sterk opgelost: van elke stelling is de waarde bekend, met de exacte afstand tot het einde. De beginstand is <a href="../6x6_is_strongly_solved/nl/international.html">remise; de volledige openingsboom tot 4 ply</a> staat op de site <em>6×6 Is Strongly Solved</em>.</p>
 <h2>Achtergrond</h2>
 <details class="more"><summary>Voorgeschiedenis</summary><div><p>Brascamp beschrijft zelf waar zijn werk op voortbouwt. In de inleiding: "J.F. Moser schreef in 1966 "Strategie der honderd velden". In de jaren '90 hebben Jannes van der Wal, Harm Wiersma en Hans Jansen het damspel op het 6×6-bord geanalyseerd vanuit de beginstand." En over <em>De randslag-opening</em> (hoofdstuk 7): "Rond kerstmis 2013 heeft de schrijver, met aanwijzingen van Hans Jansen, studie gemaakt van deze opening. De conclusie was toen, dat wit met 3. <span class="mv" data-g="6x6" data-n="16-13" data-a="a1-b2">16-13</span> ging winnen. Recent onderzoek, zoals beschreven in hoofdstuk 6 bij diagram 6.9, heeft geleid tot de nieuwe remise-conclusie. Bovendien werd eind 2013 als vaststaand aangenomen, dat 3. <span class="mv" data-g="6x6" data-n="16-13" data-a="a1-b2">16-13</span> de beste zet was […]. Ook onjuist! Moeilijk, dammen op het 6×6-bord."</p>
 <p>De databases beslissen beide vragen:</p>
@@ -225,7 +251,7 @@ table.tbl th { color: var(--muted); font-weight: 600; }
 <details class="more"><summary>Gemeten aan de databases</summary><div><p>De analyse van het boek staat vrijwel overal overeind:</p>
 <ul><li>Van de 112 diagramclaims ("wit wint", "remise") kloppen er 97. Van de 15 die niet kloppen, gaan er 8 over de stellingen bij "bereikt wit helemaal niets" in hoofdstuk 4 (<em>Een zwarte schijf op <span class="mv" data-g="6x6" data-n="15" data-a="f2">15</span> en een zwarte dam</em>), waarvan ik de stukopstelling zelf uit de tekst heb afgeleid (4.11c/d, 4.12b/c). Echte fouten van het boek zijn er 7: 7.3, 7.4, 7.6, 7.13, 7.22 en 8.7 (met wit en met zwart aan zet).</li><li>Van de 333 varianten zijn er 9 inhoudelijk onjuist. De 28 notatiefouten zijn tikfouten waarvan de bedoeling bijna altijd duidelijk is.</li><li>De winstsystemen van <em>De lange lijn</em>, <em>Een hinderlijke schijf</em>, <em>Een zwarte schijf op <span class="mv" data-g="6x6" data-n="15" data-a="f2">15</span> en een zwarte dam</em>, de Scouppe-hoofdstukken en <em>Compositie op finesse 5</em> kloppen vrijwel volledig, net als <em>Het taaie eindspel</em> (hoofdstuk 9: alleen <span class="mv" data-g="6x6" data-n="2-7" data-a="d6-b4">2-7</span> wint, 49 ply, met de slotfinesse 21. <span class="mv" data-g="6x6" data-n="15-12" data-a="f2-e3">15-12</span>!).</li><li>De fouten zitten bijna allemaal in <em>De randslag-opening</em> (hoofdstuk 7): stellingen met 8 tot 10 stukken waarin de winst 25 tot 50 ply diep ligt. Bij diagram 7.22 schrijft hij "Op drie van de vier zetten wint wit"; ook op de vierde, 7. … <span class="mv" data-g="6x6" data-n="7-10" data-a="b4-a3">7-10</span>, wint wit, maar alleen met 10. <span class="mv" data-g="6x6" data-n="12-8" data-a="e3-d4">12-8</span>!, gevolgd door een eindspel dat pas na 39 ply beslist is. Zulke lijnen zijn zonder computer nauwelijks te vinden.</li></ul>
 <p>Dit rapport is dus vooral een bevestiging van zijn werk. De weerleggingen hieronder laten zien waar de databases op die enkele plaatsen verder kijken.</p></div></details>
-<details class="more"><summary>Resultaten per hoofdstuk</summary><div><p>✅ bevestigd, ❌ onjuist; bij de varianten ook ⚠️ opmerking, ✏️ notatiefout, ℹ️ informatief.</p><table class="tbl"><tr><td>Hoofdstuk 1</td><td><a href="h1.html">Inleiding</a></td><td>diagrammen ✅ 2 · varianten ✏️ 1 ✅ 3</td></tr><tr><td>Hoofdstuk 2</td><td><a href="h2.html">De lange lijn</a></td><td>diagrammen ✅ 4 · varianten ✅ 9</td></tr><tr><td>Hoofdstuk 3</td><td><a href="h3.html">Een hinderlijke schijf</a></td><td>diagrammen ✅ 4 · varianten ℹ️ 3 ✏️ 2 ✅ 14 ⚠️ 1</td></tr><tr><td>Hoofdstuk 3.3</td><td><a href="h3-3.html">Moeizame remise en luchtig slot</a></td><td>diagrammen ✅ 1 · varianten ✅ 5 ❌ 1 ⚠️ 3</td></tr><tr><td>Hoofdstuk 4</td><td><a href="h4.html">Een zwarte schijf op 15 en een zwarte dam</a></td><td>diagrammen ✅ 18 ❌ 8 · varianten ✏️ 2 ✅ 17</td></tr><tr><td>Hoofdstuk 5a</td><td><a href="h5a.html">Scouppe I</a></td><td>diagrammen ✅ 15 · varianten ✅ 16</td></tr><tr><td>Hoofdstuk 5b</td><td><a href="h5b.html">Scouppe Trucs</a></td><td>diagrammen ✅ 3 · varianten ✅ 9</td></tr><tr><td>Hoofdstuk 5c</td><td><a href="h5c.html">Scouppe: Dam op 17</a></td><td>diagrammen ✅ 4 · varianten ✅ 7</td></tr><tr><td>Hoofdstuk 5d</td><td><a href="h5d.html">Compositie op finesse 5</a></td><td>diagrammen ✅ 1 · varianten ✏️ 3 ✅ 9 ❌ 1 ⚠️ 3</td></tr><tr><td>Hoofdstuk 6a</td><td><a href="h6a.html">Intermezzo: acht opgaven (sectie 6.1)</a></td><td>diagrammen ✅ 2 · varianten ✏️ 1 ✅ 4 ⚠️ 3</td></tr><tr><td>Hoofdstuk 6b</td><td><a href="h6b.html">Zwaar manoeuvreren (sectie 6.2)</a></td><td>diagrammen ✅ 2 · varianten ✅ 5</td></tr><tr><td>Hoofdstuk 7</td><td><a href="h7.html">De randslag-opening</a></td><td>diagrammen ✅ 1 · varianten ℹ️ 1 ✅ 4</td></tr><tr><td>Hoofdstuk 6a</td><td><a href="h6a-opl.html">Oplossingen (sectie 6.1)</a></td><td>diagrammen ✅ 2 · varianten ✅ 12</td></tr><tr><td></td><td><a href="h6-opl1.html">Oplossingen zwaar manoeuvreren I</a></td><td>diagrammen ✅ 4 · varianten ✅ 8</td></tr><tr><td></td><td><a href="h6-opl2.html">Oplossingen zwaar manoeuvreren II</a></td><td>diagrammen ✅ 1 · varianten ✏️ 1 ✅ 15</td></tr><tr><td></td><td><a href="h6-opl3.html">Oplossingen zwaar manoeuvreren III</a></td><td>diagrammen ✅ 7 · varianten ✏️ 2 ✅ 9</td></tr><tr><td>Hoofdstuk 7.2</td><td><a href="h7-2.html">De derde zet</a></td><td>diagrammen ✅ 1 ❌ 1 · varianten ✏️ 3 ✅ 11 ❌ 3</td></tr><tr><td>Hoofdstuk 7.3</td><td><a href="h7-3.html">De vierde zet</a></td><td>diagrammen ✅ 3 ❌ 2 · varianten ℹ️ 1 ✏️ 1 ✅ 12 ❌ 1</td></tr><tr><td>Hoofdstuk 7.4</td><td><a href="h7-4.html">Naar voren</a></td><td>diagrammen ✅ 4 ❌ 1 · varianten ℹ️ 1 ✅ 11 ❌ 2 ⚠️ 1</td></tr><tr><td>Hoofdstuk 7.5</td><td><a href="h7-5.html">Achteruit</a></td><td>varianten ✏️ 3 ✅ 15 ⚠️ 1</td></tr><tr><td>Hoofdstuk 7.6</td><td><a href="h7-6.html">Een dijk van een stand</a></td><td>diagrammen ✅ 3 · varianten ✏️ 2 ✅ 9</td></tr><tr><td>Hoofdstuk 7.7</td><td><a href="h7-7.html">Conclusie</a></td><td>diagrammen ✅ 1 ❌ 1 · varianten ✏️ 1 ✅ 8 ❌ 1</td></tr><tr><td>Hoofdstuk 8.0</td><td><a href="h8.html">Een schijf op 4</a></td><td>diagrammen ✅ 11 ❌ 2 · varianten ✏️ 1 ✅ 18 ⚠️ 1</td></tr><tr><td>Hoofdstuk 9.0</td><td><a href="h9.html">Het taaie eindspel</a></td><td>diagrammen ✅ 14 · varianten ℹ️ 5 ✏️ 5 ✅ 48 ⚠️ 3</td></tr></table></div></details>
+<details class="more"><summary>Resultaten per hoofdstuk</summary><div><p>✅ bevestigd, ❌ onjuist; bij de varianten ook ⚠️ opmerking, ✏️ notatiefout, ℹ️ informatief.</p><table class="tbl"><tr><td>Hoofdstuk 1</td><td><a href="h1.html">Inleiding</a></td><td>diagrammen ✅ 2 · varianten ✏️ 1 ✅ 3</td></tr><tr><td>Hoofdstuk 2</td><td><a href="h2.html">De lange lijn</a></td><td>diagrammen ✅ 4 · varianten ✅ 9</td></tr><tr><td>Hoofdstuk 3</td><td><a href="h3.html">Een hinderlijke schijf</a></td><td>diagrammen ✅ 4 · varianten ℹ️ 3 ✏️ 2 ✅ 14 ⚠️ 1</td></tr><tr><td>Hoofdstuk 3.3</td><td><a href="h3-3.html">Moeizame remise en luchtig slot</a></td><td>diagrammen ✅ 1 · varianten ✅ 5 ❌ 1 ⚠️ 3</td></tr><tr><td>Hoofdstuk 4</td><td><a href="h4.html">Een zwarte schijf op 15 en een zwarte dam</a></td><td>diagrammen ✅ 18 ❌ 8 · varianten ✏️ 2 ✅ 18</td></tr><tr><td>Hoofdstuk 5a</td><td><a href="h5a.html">Scouppe I</a></td><td>diagrammen ✅ 15 · varianten ✅ 16</td></tr><tr><td>Hoofdstuk 5b</td><td><a href="h5b.html">Scouppe Trucs</a></td><td>diagrammen ✅ 3 · varianten ✅ 9</td></tr><tr><td>Hoofdstuk 5c</td><td><a href="h5c.html">Scouppe: Dam op 17</a></td><td>diagrammen ✅ 4 · varianten ✅ 7</td></tr><tr><td>Hoofdstuk 5d</td><td><a href="h5d.html">Compositie op finesse 5</a></td><td>diagrammen ✅ 1 · varianten ✏️ 3 ✅ 9 ❌ 1 ⚠️ 3</td></tr><tr><td>Hoofdstuk 6</td><td><a href="h6a.html">Intermezzo: acht opgaven</a></td><td>diagrammen ✅ 2 · varianten ✏️ 1 ✅ 4 ⚠️ 3</td></tr><tr><td>Hoofdstuk 6.2</td><td><a href="h6b.html">Zwaar manoeuvreren</a></td><td>diagrammen ✅ 2 · varianten ✅ 5</td></tr><tr><td>Hoofdstuk 6.3</td><td><a href="h6a-opl.html">Oplossingen</a></td><td>diagrammen ✅ 2 · varianten ✅ 12</td></tr><tr><td>Hoofdstuk 6.4</td><td><a href="h6-opl1.html">Oplossingen 2: zwaar manoeuvreren</a></td><td>diagrammen ✅ 4 · varianten ✅ 8</td></tr><tr><td>Hoofdstuk 6.5</td><td><a href="h6-opl2.html">Oplossingen 3: de stand waar alles om draait</a></td><td>diagrammen ✅ 1 · varianten ✏️ 1 ✅ 15</td></tr><tr><td>Hoofdstuk 6.6</td><td><a href="h6-opl3.html">Oplossingen 4: toegift. Nog steeds zwaar manoeuvreren</a></td><td>diagrammen ✅ 7 · varianten ✏️ 2 ✅ 9</td></tr><tr><td>Hoofdstuk 7</td><td><a href="h7.html">De randslag-opening</a></td><td>diagrammen ✅ 1 · varianten ℹ️ 1 ✅ 4</td></tr><tr><td>Hoofdstuk 7.2</td><td><a href="h7-2.html">De derde zet</a></td><td>diagrammen ✅ 1 ❌ 1 · varianten ✏️ 3 ✅ 11 ❌ 3</td></tr><tr><td>Hoofdstuk 7.3</td><td><a href="h7-3.html">De vierde zet</a></td><td>diagrammen ✅ 3 ❌ 2 · varianten ℹ️ 1 ✏️ 1 ✅ 12 ❌ 1</td></tr><tr><td>Hoofdstuk 7.4</td><td><a href="h7-4.html">Naar voren</a></td><td>diagrammen ✅ 4 ❌ 1 · varianten ℹ️ 1 ✅ 11 ❌ 2 ⚠️ 1</td></tr><tr><td>Hoofdstuk 7.5</td><td><a href="h7-5.html">Achteruit</a></td><td>varianten ✏️ 3 ✅ 15 ⚠️ 1</td></tr><tr><td>Hoofdstuk 7.6</td><td><a href="h7-6.html">Een dijk van een stand</a></td><td>diagrammen ✅ 3 · varianten ✏️ 2 ✅ 9</td></tr><tr><td>Hoofdstuk 7.7</td><td><a href="h7-7.html">Conclusie</a></td><td>diagrammen ✅ 1 ❌ 1 · varianten ✏️ 1 ✅ 10 ❌ 1</td></tr><tr><td>Hoofdstuk 8.0</td><td><a href="h8.html">Een schijf op 4</a></td><td>diagrammen ✅ 11 ❌ 2 · varianten ✏️ 1 ✅ 18 ⚠️ 1</td></tr><tr><td>Hoofdstuk 9.0</td><td><a href="h9.html">Het taaie eindspel</a></td><td>diagrammen ✅ 14 · varianten ℹ️ 5 ✏️ 5 ✅ 48 ⚠️ 3</td></tr></table></div></details>
 <p class="src">Het volledige rapport (Nederlands), de databases en de programma's: <a href="https://github.com/rhalbersma/egdb-draughts">https://github.com/rhalbersma/egdb-draughts</a>.</p>
 <p class="src credit">De vorm van de analyses is ontleend aan die van Wieger Wesselink op <a href="https://10x10.org">10x10.org</a>.</p>
 <p class="legend">Klik op een zet om de stelling op het grote bord te zien; ‹ › (of de pijltjestoetsen) lopen door de variant, ⏮︎ ⏭︎ springen naar het begin en het einde, ▶︎ speelt hem af. Waarden gelden voor de partij aan zet; bij een zet voor wie hem doet, met n het aantal ply tot het einde van de partij, de zet meegeteld: W = winst (oneven), L = verlies (even), D = remise. <span style="color:var(--link);font-weight:600">Blauw</span> = hoofdvariant, <span style="color:var(--m2)">groen</span> = zijvariant, <em>cursief</em> = voortzetting van de database, <span class="q">?</span> = zet die volgens de database het resultaat verandert, met tussen [ ] de betere zet of de weerlegging (<span style="color:var(--db)">≡</span> = terug naar de stelling vóór die zet), <span style="color:var(--only)">*</span> = enige zet die de winst of de remise behoudt. De knop # zet de veldnamen op het grote bord aan of uit; de knop met het bereik van de veldnamen (bv. 1…18 of a1…f6 op 6×6) wisselt tussen numerieke en algebraïsche notatie, ook in de tekst.</p>
@@ -240,11 +266,12 @@ table.tbl th { color: var(--muted); font-weight: 600; }
   window.addEventListener('resize', set);
   if (window.ResizeObserver) new ResizeObserver(set).observe(h);
 })();
-const POS = [{"f":"W:W13,14,15,16,17,18:B1,2,3,4,5,6","v":"D","last":null,"prev":null,"next":null,"g":"6x6","m":[["13-10","b2-a3","D",null],["13-11","b2-c3","D",null],["14-11","d2-c3","D",null],["14-12","d2-e3","D",null],["15-12","f2-e3","D",null]]}];
+const POS = [{"f":"W:W13,14,15,16,17,18:B1,2,3,4,5,6","v":"D","last":null,"prev":null,"next":null,"g":"6x6","m":[["13-10","b2-a3","D",null],["14-11","d2-c3","D",null],["15-12","f2-e3","D",null],["13-11","b2-c3","D",null],["14-12","d2-e3","D",null]]}];
 const UI = {"white": "wit", "black": "zwart", "tomove": "aan zet", "nomoves": "geen zetten: verloren"};
 const GEOMS = {"6x6":{"w":6,"h":6,"sq":{"1":[1,5],"2":[3,5],"3":[5,5],"4":[0,4],"5":[2,4],"6":[4,4],"7":[1,3],"8":[3,3],"9":[5,3],"10":[0,2],"11":[2,2],"12":[4,2],"13":[1,1],"14":[3,1],"15":[5,1],"16":[0,0],"17":[2,0],"18":[4,0]},"lake":[],"pref":"num"}};
 // notation: 'std' = the standard notation of each board (numeric on 6x6, 8x8 checkers and 10x10), or 'num' / 'alg'
-let cur = 0, showNums = true, timer = null, notation = 'std';
+let cur = 0, showNums = true, timer = null, notation = 'std', flipped = false;
+try { flipped = localStorage.getItem('flipped') === '1'; } catch (e) {}
 try { const n = localStorage.getItem('notation-v2'); if (n === 'num' || n === 'alg') notation = n; } catch (e) {}
 const nt = gid => notation === 'std' ? ((GEOMS[gid] || {}).pref || 'num') : notation;
 
@@ -263,14 +290,16 @@ function parse(fen) {
 
 // board geometry: GEOMS[id] = {w, h, sq: {pdn: [file, rank]}, lake: [[file, rank]], alg: bool}
 // rank 0 is the bottom row; every playable or removed square is a dark square
-function svg(fen, last, nums, gid) {
+// flip: the board turned 180 degrees (the large board only)
+function svg(fen, last, nums, gid, flip) {
   const G = GEOMS[gid], cells = parse(fen), hl = new Set(last || []);
   const at = {};
   for (const [n, [f, r]] of Object.entries(G.sq)) at[f + ',' + r] = +n;
   const lake = new Set((G.lake || []).map(([f, r]) => f + ',' + r));
   let s = `<svg viewBox="0 0 ${G.w} ${G.h}" xmlns="http://www.w3.org/2000/svg">`;
   for (let y = 0; y < G.h; y++) for (let c = 0; c < G.w; c++) {
-    const key = c + ',' + (G.h - 1 - y), sq = at[key];
+    const fc = flip ? G.w - 1 - c : c, fr = flip ? y : G.h - 1 - y;    // the file and rank shown at column c, row y
+    const key = fc + ',' + fr, sq = at[key];
     if (lake.has(key)) {
       s += `<rect x="${c}" y="${y}" width="1" height="1" fill="var(--lake)"/>`;
       continue;
@@ -279,7 +308,7 @@ function svg(fen, last, nums, gid) {
     if (!sq) continue;
     if (hl.has(sq)) s += `<rect x="${c}" y="${y}" width="1" height="1" fill="var(--hl)" opacity=".55"/>`;
     if (nums) {
-      const t = nt(gid) === 'alg' ? String.fromCharCode(97 + c) + (G.h - y) : sq;
+      const t = nt(gid) === 'alg' ? String.fromCharCode(97 + fc) + (fr + 1) : sq;
       s += `<text x="${c + .06}" y="${y + .22}" font-size=".19" font-family="system-ui,sans-serif" fill="var(--num)">${t}</text>`;
     }
     const p = cells[sq];
@@ -297,24 +326,32 @@ function svg(fen, last, nums, gid) {
   return s + '</svg>';
 }
 
+// a value W<n>, D or L<n> in the colours of the result tables (other values as they are)
+function vspan(v) {
+  const c = /^[WDL]\d*$/.test(v) ? { W: 'v-win', D: 'v-draw', L: 'v-loss' }[v[0]] : '';
+  return c ? `<span class="${c}">${v}</span>` : v;
+}
+
 function go(i) {
   if (i === null || i === undefined || i < 0 || i >= POS.length) return;
   cur = i;
   const p = POS[i];
-  document.getElementById('board').innerHTML = svg(p.f, p.last, showNums, p.g);
-  document.getElementById('nota').textContent = notaLabel(p.g);
+  document.getElementById('board').innerHTML = svg(p.f, p.last, showNums, p.g, flipped);
+  document.getElementById('flip').classList.toggle('on', flipped);
+  document.getElementById('notalab').textContent = notaLabel(p.g);
+  document.getElementById('nums').classList.toggle('on', showNums);
   document.querySelectorAll('a.cur').forEach(a => a.classList.remove('cur'));
   document.querySelectorAll(`a[data-i="${i}"]`).forEach(a => a.classList.add('cur'));
   const side = p.f[0] === 'W' ? UI.white : UI.black;
   const next = p.next !== null ? POS[p.next].f : null;
-  let h = `<div class="stm">${side} ${UI.tomove}: ${p.v}</div>`;
+  let h = `<div class="stm">${side} ${UI.tomove}: ${vspan(p.v)}</div>`;
   if (!p.m.length) h += `<div>${UI.nomoves}</div>`;
   h += '<table>';
   for (const [num, alg, v, j] of p.m) {
     const n = nt(p.g) === 'alg' ? alg : num;
     const played = j !== null && j !== undefined && POS[j].f === next;
     const mv = j !== null && j !== undefined ? `<a href="#" data-go="${j}">${n}</a>` : n;
-    h += `<tr class="${played ? 'played' : ''}"><td>${mv}</td><td>${v}</td></tr>`;
+    h += `<tr class="${played ? 'played' : ''}"><td>${mv}</td><td>${vspan(v)}</td></tr>`;
   }
   document.getElementById('panel').innerHTML = h + '</table>';
 }
@@ -336,6 +373,16 @@ document.getElementById('end').onclick = () => { stop(); go(lineEnd()); };
 document.getElementById('back').onclick = () => { stop(); go(POS[cur].prev); };
 document.getElementById('fwd').onclick = () => { stop(); go(POS[cur].next); };
 document.getElementById('nums').onclick = () => { showNums = !showNums; go(cur); };
+function toggleFlip() {
+  flipped = !flipped;
+  try { localStorage.setItem('flipped', flipped ? '1' : '0'); } catch (e) {}
+  go(cur);
+}
+document.getElementById('flip').onclick = toggleFlip;
+const bmenu = document.getElementById('bmenu'), more = document.getElementById('more');
+function menu(open) { bmenu.hidden = !open; more.setAttribute('aria-expanded', open); more.classList.toggle('on', open); }
+more.onclick = e => { e.stopPropagation(); menu(bmenu.hidden); };
+document.addEventListener('click', e => { if (!bmenu.hidden && !bmenu.contains(e.target) && e.target !== more) menu(false); });
 // the label of the notation button: the range of square names of the board on display, e.g. 1…18 or a1…f6
 function notaLabel(gid) {
   const G = GEOMS[gid];
@@ -359,7 +406,7 @@ document.addEventListener('click', e => {
   document.querySelectorAll('details.menu[open]').forEach(m => { if (!m.contains(e.target)) m.removeAttribute('open'); });
 });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') document.querySelectorAll('details.menu[open]').forEach(m => m.removeAttribute('open'));
+  if (e.key === 'Escape') { document.querySelectorAll('details.menu[open]').forEach(m => m.removeAttribute('open')); menu(false); }
   if (e.key === 'ArrowLeft') { stop(); go(POS[cur].prev); }
   if (e.key === 'ArrowRight') { stop(); go(POS[cur].next); }
   if (e.key === 'Home') { e.preventDefault(); stop(); go(lineStart()); }
