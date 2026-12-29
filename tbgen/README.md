@@ -346,24 +346,27 @@ The builder (`wdl.hpp`):
 tbgen build <dir> wp bp wm bm wdl [threads=N] [mem=MB]
 ```
 
-* After pass 0 one pass over the table does everything. It passes on every loss, and looks at every unknown position once, for what
-  pass 0 found itself. A thread that has passed on 4,096 losses in a row leaves the rest of its stack to the others.
+* After pass 0 two passes over the table do everything. The first passes on the losses of pass 0 and only writes the wins they give. The
+  second looks once at every position still unknown; a loss it finds goes on the stack, with all that follows from it. A thread that has
+  passed on 4,096 losses in a row leaves the rest of its stack to the others.
 * Of two threads that decide the last two wins a position waits for, the later one sees both, so no loss is missed.
-* The price of two bits is that a position is looked at once for each of its moves that turns out to be a win. With a mark of its own
-  for a candidate that is once per pass.
+* The two passes matter. In one, a position is looked at again for every win that is written after it: 20.6 M times in a material of 8x8
+  Russian giveaway (`05-02-03-01-01`), against 1.3 M in two passes and 8.6 M in the dtm, which looks once per ply in which a move of the
+  position turned out to be a win.
 * It writes `wdl/<name>.wdl`, byte for byte the file of a dtm build, and the dependency file `depw/<name>.depw`. It reads nothing but
   dependency files.
 * It has no checkpoints yet and no ver, and `configure` and the Snakefile have not been tried with it. It refuses Frisian draughts, whose
   two kings against one need depths.
 * The table is a quarter of the dtm's. Writing the files is not smaller: RePair takes about two bytes per position of a side.
 
-Checked against the files of the dtm: 6x6 international draughts and checkers up to 6 pieces, 82 materials each, all the same.
-The time of solving them, 2 threads on a machine busy with other work:
+Checked against the `.wdl` files of the dtm, all the same: 6x6 international draughts and checkers up to 6 pieces, 82 materials each, and
+8x8 Russian giveaway up to 5 pieces, 45 materials. The times, on a machine busy with other work (2 threads; the Russian 1):
 
-| | dtm | wdl | with the files written: dtm | wdl |
+| | solving: dtm | wdl | with the files written: dtm | wdl |
 |---|---|---|---|---|
-| international | 10.4 s | 7.5 s | 22.9 s | 14.5 s |
-| checkers | 9.9 s | 6.1 s | 24.0 s | 12.5 s |
+| international 6x6 | 7.8 s | 5.1 s | 17.7 s | 11.0 s |
+| checkers 6x6 | 7.2 s | 3.8 s | 18.2 s | 8.5 s |
+| Russian giveaway 8x8 | 61.4 s | 37.6 s | 93.7 s | 58.9 s |
 
 ## The generic engine (the default)
 

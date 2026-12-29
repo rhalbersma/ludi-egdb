@@ -17,11 +17,15 @@
 // Without depths there is no order in which results have to be passed on, so none waits:
 //   a loss    every predecessor by a move inside that is not decided has won
 //   a win     each of its unknown predecessors is looked at, there and then: lost if every move inside leads to a win
-// The losses found go on a stack, a short one, for each is passed on before the next cell of the table. So one pass over the
-// table, after pass 0, does it all: it passes on every loss and looks at every unknown position once, for what pass 0 found
-// itself. Of two threads that decide the last two wins a position waits for, the later one sees both.
+// The losses found go on a stack, a short one, for each is passed on before the next cell of the table. Two passes over the table, after
+// pass 0, do it all:
+//   pass 1    every loss of pass 0 is passed on, and the wins it gives are only written
+//   pass 2    every position still unknown is looked at once, when all those wins are there; the losses found, and what follows from them,
+//             as above
+// (In one pass a position is looked at again for each win written meanwhile: over ten times as often.)
+// Of two threads that decide the last two wins a position waits for, the later one sees both.
 //
-// The table is all there is: nothing says which results are new. The pass may be stopped and begun again at any point.
+// The table is all there is: nothing says which results are new.
 
 namespace twobit {
 
@@ -161,6 +165,22 @@ void solve(Group const& g, Sink& sink, ExecutionPolicy const& policy)
                         });
                 }
         };
+        // pass 1: what the losses of pass 0 win
+        for (std::uint64_t k = 0; k < std::uint64_t(n_tables); ++k)
+                for_blocks(policy, P, [&](std::uint64_t lo, std::uint64_t hi) {
+                        Table const &own = table[k], &other = table[1 - k];
+                        for (std::uint64_t first = lo; first < hi; first += cells_per_word)
+                        for (std::uint64_t w = std::atomic_ref(own.words[first / cells_per_word]).load(), m = w >> 1 & ~w & low_bits; m != 0; m &= m - 1) {
+                                std::uint64_t const q = first + std::uint64_t(std::countr_zero(m)) / 2;
+                                auto const [p, at] = own.position(q);
+                                ludi_moves::for_each_predecessor_inside(g, p, at, men_inside(), [&](std::uint64_t u) {
+                                        Cell const c = get(other.words, u);
+                                        if (c >= loss || (c == draw && ludi_moves::has_capture(other.at(u)))) return;
+                                        decide(other.words, u, win);
+                                });
+                        }
+                });
+        // pass 2: the unknown positions
         for (std::uint64_t k = 0; k < std::uint64_t(n_tables); ++k)
                 total = std::move(total) + reduce_blocks<Work>(policy, P, [&](std::uint64_t lo, std::uint64_t hi) {
                         Work work;
@@ -168,12 +188,9 @@ void solve(Group const& g, Sink& sink, ExecutionPolicy const& policy)
                         for (std::uint64_t first = lo; first < hi; first += cells_per_word) {
                                 std::uint64_t const w = std::atomic_ref(table[k].words[first / cells_per_word]).load();
                                 std::uint64_t const n = std::min(cells_per_word, hi - first);
-                                // the cells whose lower bit is clear: a loss, or not known
-                                for (std::uint64_t m = ~w & low_bits & (n == cells_per_word ? ~std::uint64_t(0) : (std::uint64_t(1) << 2 * n) - 1); m != 0; m &= m - 1) {
+                                for (std::uint64_t m = ~(w | w >> 1) & low_bits & (n == cells_per_word ? ~std::uint64_t(0) : (std::uint64_t(1) << 2 * n) - 1); m != 0; m &= m - 1) {
                                         std::uint64_t const q = first + std::uint64_t(std::countr_zero(m)) / 2;
-                                        Cell const c = get(table[k].words, q);
-                                        if (c == loss) stack.push_back(q << 1 | k);
-                                        else if (c == unknown) lost_if_all_win(k, q, stack, work);
+                                        if (get(table[k].words, q) == unknown) lost_if_all_win(k, q, stack, work);
                                         pass_on(stack, work);
                                 }
                         }
@@ -193,7 +210,7 @@ void solve(Group const& g, Sink& sink, ExecutionPolicy const& policy)
         }
         std::atomic_ref(g_stats.rounds).fetch_add(seconds_since(t1), std::memory_order_relaxed);
         std::cout << "engine (2 bits, " << (one ? "one table" : "two tables") << "): pass 0 " << duration(g_stats.pass0) << ", " << thousands(total.pass0[0]) << " losses, "
-                  << thousands(total.pass0[1]) << " wins, " << thousands(total.pass0[2]) << " draws or better; the pass " << duration(seconds_since(t1)) << ", " << thousands(total.passed_on)
+                  << thousands(total.pass0[1]) << " wins, " << thousands(total.pass0[2]) << " draws or better; passes 1 and 2 " << duration(seconds_since(t1)) << ", " << thousands(total.passed_on)
                   << " losses passed on, " << thousands(total.checks) << " positions checked, " << rounds << " rounds more" << std::endl;
 }
 
