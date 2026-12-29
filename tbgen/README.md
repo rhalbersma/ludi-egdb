@@ -264,6 +264,91 @@ deeper than n − 1.
 Disk, as rule 6: the group's arrays in RAM; finished materials read through read-only memory maps of their probe
 files; each probe file written once, sequentially, under another name and then renamed.
 
+## One loop, four metrics
+
+WDL, DTZ, DTC and DTM are the same loop. They differ in what ends the count, and so in what pass 0 reads, in the order in
+which the results are passed on, and in what a cell has to remember.
+
+**Words.** A *group* is what is solved at once. A move *inside* stays in it; a move *out* leaves it (always for a capture or a
+promotion). *Marking* is passing a result on to the predecessors by a move inside.
+
+The loop:
+
+1. **Pass 0**, forward, once per position: look up every move out. This decides the positions that have only moves out, finds
+   the wins by a move out, and tells which positions have a move out that draws.
+2. **Take a loss** that is due. Its predecessors have won.
+3. **Take a win** that is due. Its undecided predecessors are candidates for a loss.
+4. **Check a candidate**: it is lost if every move inside leads to a win of the opponent. Its moves out need no second look:
+   pass 0 left it undecided, so they all lose.
+5. **Repeat** until nothing is due. What is still undecided is a draw.
+
+| | **WDL** | **DTZ** | **DTC** | **DTM** |
+|---|---|---|---|---|
+| The count ends at | there is none | a capture or a man move | a capture or a promotion | the end of the game |
+| Moves inside the group | king moves and man moves | king moves | king moves and man moves | king moves and man moves |
+| Group | a material | a total tempo of a material | a material | a material |
+| Read from finished groups | the outcome | the outcome | the outcome | the outcome, and the depth if it counts |
+| A move out to a loss in d | a win | a win in 1 | a win in 1 | a win in d + 1 |
+| All moves out, the slowest to a win in d | a loss | a loss in 1 | a loss in 1 | a loss in d + 1 |
+| When pass 0 finds results | all at once | ply 0 and 1 (and 2K + 1, below) | ply 0 and 1 | at any ply |
+| Which result is due | any, in any order | those of the current ply | those of the current ply | those of the current ply |
+| Can a win still improve? | no | no | no | yes: pass 0 finds a slow one, a move inside a faster one |
+| A new loss is | a loss | one ply after its slowest win | one ply after its slowest win | one ply after its slowest win, inside or out |
+| Parity of the plies | none | wins and losses take both | wins and losses take both | wins odd, losses even (giveaway: the other way round) |
+| A step of a cell's byte | none | 1 ply | 1 ply | 2 plies |
+| A window of 125 depths | none | 125 plies | 125 plies | 250 plies |
+| Bits per position in the table | 2 | 8 | 8 | 8 |
+| Written | outcome | outcome and depth | outcome and depth | outcome and depth |
+| In this program | not now (see below) | yes | yes | yes |
+
+**Why the order matters.** The first loss that reaches a position gives it its depth. If a loss in 9 were passed on before a loss
+in 5, a win in 6 would be stored as a win in 10. Without depths a win is a win, whichever loss proved it, so WDL may use every
+result as soon as it is there.
+
+**Why DTM is the hard one.** Only there does a move out bring a depth along. So a win of pass 0 need not be the fastest (the
+engine replaces it when a move inside does better), a result can lie beyond the window (it goes to a waiting list), and the
+finished materials must be kept with their depths. For the other three their outcomes are enough.
+
+### The K-move rule, and the 7 moves of Frisian
+
+A cursed win (C) and a blessed loss (B) are draws under the rule. The order is L < B < D < C < W in every metric.
+
+| | **WDLK** | **DTZK** | **DTM of Frisian** |
+|---|---|---|---|
+| Where C and B begin | in every group: after 2K plies | in every group: after 2K plies | in two kings against one: a win after 13 plies, a loss after 14 |
+| A move out to a B, a C | C or B, due from ply 2K + 1 | in 2K + 1 plies | the depth it brings, which has the 1,000 already |
+| Kept apart from W and L by | the ply at which it is found | the depth itself, more than 2K | 1,000 plies added to the depth |
+| The order of the loop | by ply up to 2K, then any | by ply | by ply; the empty plies before 1,000 are skipped |
+
+The number of plies is that of the sweep. WDLK needs no counter in a cell, but it does need the order of the plies up to 2K. In
+Frisian only two kings against one has a limit, so a WDL build would need depths there and nowhere else.
+
+### The two bits of WDL
+
+| code | meaning during the build | at the end |
+|---|---|---|
+| `U` | unknown; every move out, if any, loses | a draw |
+| `D` | at least a draw: a move out draws. It can still be won by a move inside, but never lost | a draw |
+| `W` | won | won |
+| `L` | lost | lost |
+
+* `D` cannot be folded into `U`: a candidate would have to look up its moves out again at every check, and a position with a move
+  out that draws would be called lost without it.
+* A position with a capture has only moves out, so pass 0 decides it. If it draws it is a `D` too, though it can no longer be won: a loss
+  that reaches a `D` has to test for a capture first, as the move just taken back was not legal then. In the bytes of the other metrics
+  these two have codes of their own (`+1` and `-128`), in two bits there is no room for that.
+* All four codes are taken, so nothing in the cell says that a result is new. The loop needs a queue of new results or
+  passes over the whole table. With a third bit (`wdl3` below) the cell says it.
+
+Both have been written and measured, in the program before it moved to Ludi-dctl. All materials to 7 pieces, 6x6, the passes only:
+
+| | international | checkers | positions checked |
+|---|---|---|---|
+| `wdl3`: 3 bits, new results marked in the cell | 23.6 s | 34.2 s | 62 M and 109 M |
+| `wdl2`: 2 bits, forward passes and then a queue | 52.6 s | 61.2 s | 131 M and 223 M |
+
+(Those cells were bytes, or half bytes; a table of really 2 or 3 bits per cell has not been measured.)
+
 ## The generic engine (the default)
 
 ```
@@ -271,7 +356,7 @@ tbgen build <dir> wp bp wm bm dtm [bits=8|4] [primary=depth|wdl] [material|tempi
 tbver <dir> wp bp wm bm [seq|par|threads=N]
 ```
 
-`solve_group_signed` builds `dtm` and `dtz`, over one signed byte per position, 0 unknown, positive a win and negative a loss, the
+`solve_group_signed` builds `dtm`, `dtz` and `dtc`, over one signed byte per position, 0 unknown, positive a win and negative a loss, the
 faster the further from 0, so that a step back turns a loss into a win by its sign:
 
 | byte | meaning |
@@ -296,8 +381,8 @@ window with reductions, a direction (forward or retrograde) chosen per sweep, ov
 * `dtm`: 8 bits. `dtz`: without the K-move rule only (`EGDB_K=0`). `dtc` too. (The wdl target
   waits for probe files of its own; `build` refuses it for now.)
 * `tempi` and `configuration` cut a material into finer groups (man moves become exits with their depths).
-* The older loops stay available by name as references: `cell8`, `rtb`, `frontier`, `scan` (and for dtc and dtz
-  `wdl3`, `wdl2`, `wdlz`).
+* The older loops (`cell8`, `rtb`, `frontier`, `scan`, `wdl3`, `wdl2`, `wdlz`) were references; the program no longer takes
+  those options since its move to Ludi-dctl. They are in the history, last in commit 32b3d28.
 * `EGDB_RTB_WINDOW=k` forces a small window, `EGDB_RTB_DIR=retro|forward|auto` the direction.
 * `tbprobe <dir> [FEN...|-]` (`<toolchain>-tbprobe`, a program of its own as tbver; `tbgen probe` does the same): the
   value of positions and of their moves from a store's probe files; `-` reads the FENs from stdin, one per line.
@@ -306,7 +391,7 @@ window with reductions, a direction (forward or retrograde) chosen per sweep, ov
 
 ## rtbgen's sweeps (`rtb`) and the WDL loops (`wdl3`, `wdl2`)
 
-Instead of `cell8`, the build options take (synthesis §7.6–7.8):
+What these loops did, up to commit 32b3d28; the program no longer has them. Instead of `cell8`, the build options took (synthesis §7.6–7.8):
 
 * **`rtb`** (`solve_group_rtb`, dtm, dtz and dtc, a sliding window with reductions; `EGDB_RTB_WINDOW=k` forces a small
   one for tests): rtbgen's iteration with rtbgenp's codes and names, its `PAWN_WIN` and `PAWN_DRAW` renamed
