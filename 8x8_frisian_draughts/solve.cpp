@@ -13,7 +13,9 @@
 // holds whatever the path; a refutation may, and then carries a mark (taint) up to its ancestors.
 // The rules, the goal (a giveaway game too) and the board are those of the builder: compile it as tbgen/tbgen.cpp.
 // STORE wl: breakthrough, with the databases in one bit a position, made in memory first; plies are then to a database.
-// usage: solve STORE PIECES ATTACKER(0 white, 1 black) MIB THREADS SECONDS [FEN...]; several positions share the table
+// usage: solve STORE PIECES ATTACKER(0 white, 1 black) MIB THREADS SECONDS[,SECONDS...] [FEN...]
+//   Several positions share the table: each is searched for so many seconds, and with more than one number the positions that
+//   are then still open are searched again for the next number of seconds.
 #define main tbgen_main
 #include "tbgen.cpp"
 #undef main
@@ -243,12 +245,15 @@ int main(int argc, char** argv)
         u64 const bytes = buckets * WAYS * sizeof(Entry);
         tt = static_cast<Entry*>(mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
         madvise(tt, bytes, MADV_HUGEPAGE);
-        int const T = std::atoi(argv[5]); double const secs = std::atof(argv[6]);
+        int const T = std::atoi(argv[5]);
+        std::vector<double> rounds; for (char* p = argv[6]; ; ++p) { rounds.push_back(std::strtod(p, &p)); if (*p != ',') break; }
+        std::vector<bool> settled(std::size_t(std::max(argc, 8)));
         constexpr int n = N / BOARD_H * ((BOARD_H - 2) / 2);
         std::string w, b; for (int i = 1; i <= n; ++i) { b += (i > 1 ? "," : "") + std::to_string(i); w += (i > 1 ? "," : "") + std::to_string(N - n + i); }
         Pos root; if (!parse_fen(argc > 7 ? argv[7] : "W:W" + w + ":B" + b, root)) return 2;
 
-        for (int arg = 7; arg < std::max(argc, 8); ++arg) {                       // every root in turn, with the table of the ones before it
+        for (double const secs : rounds) for (int arg = 7; arg < std::max(argc, 8); ++arg) {   // every root in turn, with the table of the ones before it
+        if (settled[std::size_t(arg)]) continue;
         if (arg < argc && !parse_fen(argv[arg], root)) return 2;
         std::cout << fen_of(root) << " attacker " << (attacker ? "black" : "white") << std::endl;
         {
@@ -264,7 +269,7 @@ int main(int argc, char** argv)
                         stop = false; for (auto& b : busy) b = 0;
                         Walk w; auto const t2 = std::chrono::steady_clock::now(); int const d = w.go(root);
                         std::printf("PROVEN; walked: %zu positions, %lu leaves in the databases, %lu searched again, at most %d plies, %.0f s\n", w.done.size(), w.leaves, w.researched, d, std::chrono::duration<double>(std::chrono::steady_clock::now() - t2).count()); std::fflush(stdout);
-                        continue;
+                        settled[std::size_t(arg)] = true; continue;
                 }
                 if (v.dn != 0) { std::puts("open"); std::fflush(stdout); continue; }
                 stop = false; for (auto& b : busy) b = 0;
@@ -321,7 +326,7 @@ int main(int argc, char** argv)
         auto const say = [&] { std::printf("%6.0f s  %lu positions, %lu ends in the databases, %lu searched again (%lu nodes), %lu on a provisional reply, bad %lu\n", el(), n_seen.load(), n_db_ends.load(), again.load(), again_nodes.load(), provisional.load(), bad.load()); std::fflush(stdout); };
         while (alive > 0) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); if (el() > secs || n_seen > ROOM / 10 * 9 || bad > 20) stop = true; if (el() > next) { next *= 1.6; say(); } }
         for (auto& t : ts) t.join();
-        say(); std::puts(stop ? "not finished" : bad ? "NOT HELD" : "HELD");
+        say(); std::puts(stop ? "not finished" : bad ? "NOT HELD" : "HELD"); settled[std::size_t(arg)] = !stop;
         for (std::size_t n = 0; n < 33; ++n) if (by_pieces[n]) std::printf("%zu:%lu ", n, by_pieces[n].load());
         std::puts("");
         munmap(seen, ROOM * 8);
