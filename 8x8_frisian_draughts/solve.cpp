@@ -299,10 +299,11 @@ struct Walk {
                 }
         }
         // The wins that the table knows of the open positions lead only to each other. So the attacker's ones are searched again, some at
-        // a time, with no other wins than the settled ones to rest on, with ever more nodes. Whether any was settled
+        // a time, with no other wins than the settled ones to rest on, with ever more nodes until enough are won. Whether any was settled
         bool break_circles(int T)
         {
-                for (u64 most = 1000; most <= 100'000'000; most *= 10) {
+                bool any = false;
+                for (u64 most = 1000; most <= 100'000'000 && root_depth < 0; most *= 10) {
                         std::vector<Ref> open_ones; for (u32 x = 0; x < node.size(); ++x) if (node[x].live && node[x].p.stm == attacker) open_ones.push_back({ x, node[x].gen });
                         // those with the fewest pieces first: the others mostly rest on them
                         std::ranges::stable_sort(open_ones, {}, [&](Ref r) { return node[r.x].p.occ().size(); });
@@ -319,9 +320,10 @@ struct Walk {
                         });
                         for (auto& t : ts) t.join();
                         std::printf("   check: circles: %zu of %zu searched from the settled ones with %lu nodes each were won; %zu still open\n", found.load(), n, most, at.size()); std::fflush(stdout);
-                        if (found != 0) return true;
+                        any |= found != 0;
+                        if (found * 100 >= n) return any;
                 }
-                return false;
+                return any;
         }
         // x to the position c, which is open
         void link(u32 x, Pos const& c)
@@ -384,6 +386,7 @@ struct Walk {
                                 if (!bad.empty()) return -1;
                                 if (root_depth >= 0) return root_depth;
                         }
+                        for (bool full = true; std::exchange(full, false);) {
                         std::atomic<int> working{ 0 }; std::vector<std::thread> ts;
                         for (int me = 0; me < T; ++me) ts.emplace_back([&, me] {
                                 Thread t; t.id = unsigned(me);
@@ -391,8 +394,8 @@ struct Walk {
                                         Ref r; bool every = false;
                                         {
                                                 std::lock_guard const l(door);
-                                                if (at.size() > open_room) bad = "more open positions than there is room for";
-                                                if (!bad.empty() || root_depth >= 0 || (todo.empty() && working == 0)) return;
+                                                if (at.size() > open_room) full = true;
+                                                if (full || !bad.empty() || root_depth >= 0 || (todo.empty() && working == 0)) return;
                                                 if (!todo.empty()) { r = todo.back(); todo.pop_back(); ++working; every = open(r) && node[r.x].all; }
                                                 if (me == 0) if (double const s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); s > next) { next *= 1.5; std::printf("   check %6.0f s %lu positions, %zu of them open, %lu searched again\n", s, positions(), at.size(), researched); std::fflush(stdout); }
                                         }
@@ -401,8 +404,12 @@ struct Walk {
                                 }
                         });
                         for (auto& t : ts) t.join();
+                        // most of the open ones wait for a circle: break some to make room
+                        while (full && bad.empty() && root_depth < 0 && at.size() > open_room / 4 * 3)
+                                if (!break_circles(T)) bad = "more open positions than there is room for";
                         if (!bad.empty()) return -1;
                         if (root_depth >= 0) return root_depth;
+                        }
                 }
         }
 };
