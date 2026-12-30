@@ -385,10 +385,10 @@ With cursed wins (C) and blessed losses (B), L < B < D < C < W, four bits are en
 | value | win side | value | loss side |
 |---|---|---|---|
 | +7 | W | −7 | L |
-| +6 | W, late, of the last pass | −6 | C, certain: every move is out |
+| +6 | W, late, of the last pass | −6 | not used |
 | +5 | W, new, early; in round 2 C | −5 | L, new, early; in round 2 B |
 | +4 | W, new, late; in round 2 C, new | −4 | L, new, late; in round 2 B, new |
-| +3 | at least C: a move out leads to B | −3 | B, certain: every move is out |
+| +3 | at least C: a move out leads to B | −3 | not used |
 | +2 | at least D | −2 | not used |
 | +1 | at least B: a move out leads to C | −1 | candidate |
 | 0 | unknown | −8 | D, certain |
@@ -396,8 +396,10 @@ With cursed wins (C) and blessed losses (B), L < B < D < C < W, four bits are en
 It is the same loop once more, in two rounds:
 
 * **Round 1** finds the wins and the losses, just as the three bits do. What pass 0 knows of C and B waits.
-* **Between them** one pass turns "at least C" and "C, certain" into new cursed wins, "B, certain" into new blessed losses, and "at least B" into
-  candidates, as their moves inside may all lose already.
+* **Between them** one pass turns "at least C" into new cursed wins and "at least B" into candidates, as their moves inside may all lose already,
+  or, with a capture on the board, into new blessed losses.
+* **"At least C" and "at least B" also stand for certainly so**, without a move inside. Whoever marks such a position first looks for a capture on the board, as with a
+  slower win of the other metrics.
 * **Round 2** finds the cursed wins and the blessed losses in the same way, with a W as good as a C for a candidate.
 
 There are two such builds:

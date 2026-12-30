@@ -1942,8 +1942,8 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 else if (drawn) {
                                         Code c = in ? Cells::at_least_draw : Cells::drawn;
                                         if constexpr (outcomes) {
-                                                if (best == outcome::cursed) c = in ? Cells::at_least_cursed : Cells::certain_cursed;
-                                                if (best == outcome::blessed) c = in ? Cells::at_least_blessed : Cells::certain_blessed;
+                                                if (best == outcome::cursed) c = Cells::at_least_cursed;
+                                                if (best == outcome::blessed) c = Cells::at_least_blessed;
                                         }
                                         write(id, c);
                                         tally.draws += !in;
@@ -2088,6 +2088,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                         ludi_moves::for_each_predecessor_inside(g, w.p, w.gp, men_inside(), [&](std::uint64_t u) {
                                                 Code c = other.get(u);
                                                 while (c >= values::candidate && c < marked) {
+                                                        if constexpr (Cells::two_rounds) if ((c == Cells::at_least_cursed || c == Cells::at_least_blessed) && ludi_moves::has_capture(other.at(u))) return;
                                                         if (!other.cas(u, c, marked)) continue;
                                                         open += c == values::unknown || c == values::candidate;
                                                         if (cursed) return;
@@ -2245,9 +2246,14 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                                 return m;
                                         };
                                         turn_into(Cells::last_win, Cells::win);
-                                        n.wins = std::uint64_t(turn_into(Cells::at_least_cursed, Cells::new_cursed) + turn_into(Cells::certain_cursed, Cells::new_cursed));
-                                        n.losses = std::uint64_t(turn_into(Cells::certain_blessed, Cells::new_blessed));
-                                        n.candidates = turn_into(Cells::at_least_blessed, values::candidate) != 0;
+                                        n.wins = std::uint64_t(turn_into(Cells::at_least_cursed, Cells::new_cursed));
+                                        // its moves inside may all lose already; with a capture it has none
+                                        t.for_each_code(lo, hi, std::array{ Code(Cells::at_least_blessed) }, [&](std::uint64_t q) {
+                                                bool const captures = ludi_moves::has_capture(t.at(q));
+                                                t.put(q, captures ? Code(Cells::new_blessed) : values::candidate);
+                                                n.losses += captures;
+                                                n.candidates |= !captures;
+                                        });
                                         t.for_each_code(lo, hi, std::array{ values::unknown, values::candidate }, [&](std::uint64_t) { ++n.undecided[0]; });
                                         return n;
                                 });

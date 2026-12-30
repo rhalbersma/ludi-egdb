@@ -22,16 +22,17 @@
 //
 // In four bits, with cursed wins and blessed losses too, where a loss is minus a win and blessed minus cursed:
 //
-//      -8      drawn             certain                     (without a move inside: a predecessor by an unmove was none, for
-//      -7      loss                                           captures are compulsory, so such a cell is never marked)
-//      -6      certain_cursed    until round 2                0      unknown
-//      -5      early_loss        round 2: blessed            +1      at_least_blessed   until round 2
-//      -4      late_loss         round 2: new_blessed        +2      at_least_draw
-//      -3      certain_blessed   until round 2               +3      at_least_cursed    until round 2
-//      -2      -                                             +4      late_win           round 2: new_cursed
-//      -1      candidate                                     +5      early_win          round 2: cursed
-//                                                            +6      last_win           of the last pass and late; until round 2
-//                                                            +7      win
+//      -8      drawn             certain                      0      unknown
+//      -7      loss                                          +1      at_least_blessed   until round 2
+//      -6      -                                             +2      at_least_draw
+//      -5      early_loss        round 2: blessed            +3      at_least_cursed    until round 2
+//      -4      late_loss         round 2: new_blessed        +4      late_win           round 2: new_cursed
+//      -3      -                                             +5      early_win          round 2: cursed
+//      -2      -                                             +6      last_win           of the last pass and late; until round 2
+//      -1      candidate                                     +7      win
+//
+// At least blessed or cursed also stands for certainly so, without a move inside. Only with a capture on the board can such a cell have a
+// predecessor by an unmove, so whoever marks it looks for one, as with a slower win of the other metrics.
 //
 // solve_group_signed does the work, as for the metrics with depths. Where those act on the results of their ply, this acts on the new ones:
 //   a new loss    its predecessors that are not won yet become a new win, and it a loss
@@ -56,14 +57,14 @@ struct ThreeOutcomes {
         static constexpr bool two_rounds = false;
         enum : Code { drawn = -4, loss, new_loss, candidate, unknown, at_least_draw, new_win, win,
                       late_loss = new_loss, early_loss = new_loss, late_win = new_win, early_win = new_win, last_win = win,
-                      at_least_blessed = at_least_draw, at_least_cursed = at_least_draw, certain_blessed = drawn, certain_cursed = drawn,           // (there are none)
+                      at_least_blessed = at_least_draw, at_least_cursed = at_least_draw,                                                            // (there are none)
                       new_blessed = new_loss, blessed = loss, new_cursed = new_win, cursed = win };
         static constexpr Outcome outcome(int c) { return c >= new_win ? outcome::won : c == loss || c == new_loss ? outcome::lost : outcome::drawn; }
 };
 struct FiveOutcomes {
         static constexpr int bits = 4;
         static constexpr bool two_rounds = true;
-        enum : Code { drawn = -8, loss, certain_cursed, early_loss, late_loss, certain_blessed, candidate = -1, unknown, at_least_blessed, at_least_draw, at_least_cursed,
+        enum : Code { drawn = -8, loss, early_loss = -5, late_loss, candidate = -1, unknown, at_least_blessed, at_least_draw, at_least_cursed,
                       late_win, early_win, last_win, win,
                       new_loss = early_loss, new_win = early_win, new_blessed = late_loss, blessed = early_loss, new_cursed = late_win, cursed = early_win };
         // after round 2
