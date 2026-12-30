@@ -1669,6 +1669,10 @@ bool own_mirror_image(Group const& g) { return g.all || (g.white < 0 && g.only =
 //                        after the slowest losing move out of the group if that is deeper
 // The positions won and lost are counted by depth as they are found (Counts). The counts tell which sweep has work, so
 // none is spent on finding that there is nothing left, and which window comes next.
+//
+// A win, draw or loss table (Cells::outcomes) is the same without the depths, the windows and the faster wins: a sweep acts on
+// the wins and losses that are new instead of on those of its ply, and makes them old. The counts are those of the new ones, a loss
+// in 0 and a win in 1.
 
 // What a block of a pass has done; those of a pass add up, in any order
 struct Found {
@@ -1676,7 +1680,7 @@ struct Found {
         std::array<std::int64_t, 2> undecided{};                // the positions that may still be lost
         std::uint64_t scanned = 0, losses = 0, wins = 0, draws = 0;
         SolvedValues::Windows::Lists waiting;
-        bool cut = false;
+        bool candidates = false, cut = false;                   // some were marked; a stop came before all the blocks were done
         friend Found operator+(Found a, Found b)
         {
                 for (std::size_t k : { 0, 1 }) {
@@ -1690,6 +1694,7 @@ struct Found {
                 a.draws += b.draws;
                 if (a.waiting.size() < b.waiting.size()) a.waiting.swap(b.waiting);
                 for (auto& [n, places] : b.waiting) a.waiting[n].append_range(places);
+                a.candidates |= b.candidates;
                 a.cut |= b.cut;
                 return a;
         }
@@ -1717,7 +1722,41 @@ void for_each_code(values::Code const* cells, std::uint64_t lo, std::uint64_t hi
         for (; q < hi; ++q) if (std::ranges::contains(codes, cells[q])) f(q);
 }
 
-template<class ExecutionPolicy>
+// The cells of a table, one of two kinds: a signed byte with the depth in it, or the three bits of win, draw or loss (wdl::Cells)
+struct ByteCells {
+        using Code = values::Code;
+        using Held = std::vector<Code, HugePages<Code>>;
+        static constexpr bool outcomes = false;                 // whether there are no depths
+        static constexpr Code drawn = values::drawn;
+        static constexpr std::size_t held_size(std::uint64_t positions) { return positions; }
+        Code* cells = nullptr;
+
+        // the sink's own cells, if it has these and the whole material is one group; else none
+        static std::array<ByteCells, 2> lend(DepthSink<std::uint16_t>& sink, Group const& g, int tables)
+        {
+                auto* const bytes = dynamic_cast<ByteSink*>(&sink);
+                auto const m = bytes ? bytes->lend(g, tables) : std::array<std::uint8_t*, 2>{};
+                return { ByteCells{ reinterpret_cast<Code*>(m[0]) }, ByteCells{ reinterpret_cast<Code*>(m[1]) } };
+        }
+        static bool one_table(DepthSink<std::uint16_t> const& sink) { return dynamic_cast<ByteSink const*>(&sink) != nullptr; }
+
+        Code get(std::uint64_t q) const { return std::atomic_ref(cells[q]).load(std::memory_order_relaxed); }
+        void put(std::uint64_t q, Code c) const { std::atomic_ref(cells[q]).store(c, std::memory_order_relaxed); }
+        bool cas(std::uint64_t q, Code& from, Code to) const { return std::atomic_ref(cells[q]).compare_exchange_weak(from, to, std::memory_order_relaxed); }
+        std::span<std::byte> bytes(std::uint64_t positions) const { return std::as_writable_bytes(std::span(cells, positions)); }
+        // the first values of a block, in order
+        struct Writer {
+                Code* cells;
+                void operator()(std::uint64_t q, Code c) const { cells[q] = c; }
+        };
+        Writer writer() const { return { cells }; }
+        template<std::size_t N, class F>
+        void for_each_code(std::uint64_t lo, std::uint64_t hi, std::array<Code, N> const& codes, F const& f) const { ::for_each_code(cells, lo, hi, codes, f); }
+};
+
+#include "wdl.hpp"
+
+template<class Cells, class ExecutionPolicy>
 void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPolicy const& policy, bool alone)
 {
         using rtb::Dir;
@@ -1730,21 +1769,19 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         // (position()): its moves and unmoves lead to White-to-move positions, cells of the same table. A depth is then acted on
         // once: White's sweep takes the candidates and the losses, Black's the wins.
         // (So is a group of all the configurations of one total tempo, the dtz's.)
-        // The cells are the sink's own bytes when the whole material is one group: its values are read from them in place
-        ByteSink* const bytes_sink = dynamic_cast<ByteSink*>(&sink);
-        bool const sym = one_sided(g.mi->c) && own_mirror_image(g) && bytes_sink != nullptr;
+        // The cells are the sink's own when the whole material is one group: its values are read from them in place
+        constexpr bool outcomes = Cells::outcomes;
+        bool const sym = one_sided(g.mi->c) && own_mirror_image(g) && Cells::one_table(sink);
         int const n_tables = sym ? 1 : 2;
-        std::array<std::uint8_t*, 2> const lent = bytes_sink ? bytes_sink->lend(g, n_tables) : std::array<std::uint8_t*, 2>{};
-        std::vector<Code, HugePages<Code>> held(lent[0] ? 0 : std::uint64_t(n_tables) * P);
+        std::array<Cells, 2> lent = Cells::lend(sink, g, n_tables);
+        bool const in_place = lent[0].cells != nullptr;
+        std::array<typename Cells::Held, 2> held;
+        if (!in_place) for (int k = 0; k < n_tables; ++k) { held[std::size_t(k)].resize(Cells::held_size(P)); lent[std::size_t(k)].cells = held[std::size_t(k)].data(); }
         struct Place { Pos p; std::uint64_t gp; };              // a position and its index in the group
-        struct Table {
-                Code* cells;
+        struct Table : Cells {
                 Group const* g;
                 int stm, k;                                     // the side to move; the table's own data (counts)
                 bool both;                                      // the one table of a one-sided material
-                Code get(std::uint64_t q) const { return std::atomic_ref(cells[q]).load(std::memory_order_relaxed); }
-                void put(std::uint64_t q, Code c) const { std::atomic_ref(cells[q]).store(c, std::memory_order_relaxed); }
-                bool cas(std::uint64_t q, Code& from, Code to) const { return std::atomic_ref(cells[q]).compare_exchange_weak(from, to, std::memory_order_relaxed); }
                 Pos at(std::uint64_t q) const { return g->pos(q, k); }             // the position cell q is stored for
                 Place position(std::uint64_t q) const                               // the position whose moves and unmoves cell q takes
                 {
@@ -1753,8 +1790,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         return { p, g->index(p) };
                 }
         };
-        auto const cells_of = [&](int k) { return lent[0] ? reinterpret_cast<Code*>(lent[std::size_t(k)]) : held.data() + std::uint64_t(k) * P; };
-        std::array<Table, 2> const table{ Table{ cells_of(0), &g, 0, 0, sym }, Table{ cells_of(sym ? 0 : 1), &g, 1, sym ? 0 : 1, sym } };
+        std::array<Table, 2> const table{ Table{ lent[0], &g, 0, 0, sym }, Table{ lent[sym ? 0 : 1], &g, 1, sym ? 0 : 1, sym } };
 
         // what is known besides the cells
         auto solved = std::make_unique<SolvedValues>(scratch_dir());
@@ -1775,6 +1811,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 std::array<std::int64_t, 2> undecided;
                 std::array<bool, 2> pending{};                  // the other side's last sweep had wins: there may be candidates
                 int forward_sweeps = 0, ply = 0, n = 0;
+                bool again = false;                             // the next sweep was cut short: with the same directions
         };
         Sweeps sweeps{ .dir_next = { first_dir, first_dir }, .undecided = { std::int64_t(P), std::int64_t(P) } };
         std::array<std::vector<std::uint8_t>, 2> done;          // pass 0's finished blocks, and its losses, wins and draws
@@ -1791,13 +1828,13 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         };
 
         // all of that at rest: between two blocks of pass 0 or before a sweep
-        checkpoint::Checkpoint* const saved = alone && lent[0] ? g_checkpoint : nullptr;
+        checkpoint::Checkpoint* const saved = alone && in_place ? g_checkpoint : nullptr;
         auto const state = [&](auto& a) {
                 a(sweeps, pass0);
                 solved->state(a);
                 for (std::size_t k = 0; k < std::size_t(n_tables); ++k) {
                         a(done[k]);
-                        a.bulk(std::as_writable_bytes(std::span(lent[k], P)));
+                        a.bulk(lent[k].bytes(P));
                 }
         };
         if (saved && saved->exists()) {
@@ -1805,8 +1842,8 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 if (!saved->load([&](auto& a) { a(phase); state(a); })) {
                         std::cout << "the checkpoint is damaged: from the start" << std::endl;
                         saved->remove();
-                        for (std::size_t k = 0; k < std::size_t(n_tables); ++k) std::fill(std::execution::par_unseq, lent[k], lent[k] + P, 0);
-                        return solve_group_signed(g, sink, policy, alone);
+                        for (std::size_t k = 0; k < std::size_t(n_tables); ++k) std::ranges::fill(lent[k].bytes(P), std::byte{});
+                        return solve_group_signed<Cells>(g, sink, policy, alone);
                 }
         }
         auto const rest = [&](std::string const& where) { save_checkpoint(Phase::solving, where, state); };
@@ -1824,6 +1861,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         auto const value = [](bool wins, int plies) { return wins ? win(plies) : loss(plies); };
         // the byte of a win or a loss now, and its place in a list if it is deep
         auto const code_of = [&](bool wins, int plies, std::uint64_t at, Deep& deep) -> Code {
+                if constexpr (outcomes) return wins ? wdl::new_win : wdl::new_loss;
                 int const rank = R.rank(plies);
                 if (window.has(rank)) return wins ? window.win(rank) : window.loss(rank);
                 values::Window const then = window.at(window.waits_in(rank));
@@ -1845,15 +1883,17 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         Found tally;
                         if (finished[lo / block_size] || (saved && saved->due())) return tally;
                         Deep deep;
+                        auto write = t.writer();
                         std::vector<std::pair<Move, Outcome>> exits;
                         std::array<std::uint32_t, 1024> near{};         // the counts of the values below 1024
                         std::int64_t decided = 0;
                         g.for_each_position(lo, hi, t.k, [&](std::uint64_t id, Pos const& p) {
                                 auto const put = [&](bool wins, int plies) {
+                                        if constexpr (outcomes) plies = wins;
                                         ++(wins ? tally.wins : tally.losses);
                                         std::uint16_t const v = value(wins, plies);
                                         if (v < near.size()) ++near[v]; else ++tally.counts[col][v];
-                                        t.cells[id] = code_of(wins, plies, id - lo, deep);
+                                        write(id, code_of(wins, plies, id - lo, deep));
                                         ++decided;
                                 };
                                 bool drawn = false;
@@ -1865,6 +1905,12 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 };
                                 exits.clear();
                                 auto const [any, in] = ludi_moves::for_each_exit(p, men_inside(), [&](Move const& mv) {
+                                        if constexpr (outcomes) {
+                                                if (wn < INF) return;
+                                                Outcome const w = next_wdl(p, mv);
+                                                if (w == outcome::lost) wn = 1; else drawn |= w == outcome::drawn;
+                                                return;
+                                        }
                                         // a man move inside the material leads to a group in the sink, the others to files
                                         if (!staged || (mv.captured.empty() && !is_promotion(p, mv)) || wins_at_once(p, mv)) see(move_value(p, mv));
                                         else exits.push_back({ mv, probe_file_wdl(mv.next) });
@@ -1877,7 +1923,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 if (!any) put(GIVEAWAY, 0);                     // no move: the objective's end of the game
                                 else if (wn < INF) put(true, wn);               // (with a move inside: perhaps faster)
                                 else if (drawn) {
-                                        t.cells[id] = in ? values::at_least_draw : values::drawn;
+                                        write(id, in ? values::at_least_draw : Cells::drawn);
                                         tally.draws += !in;
                                         ++decided;
                                 }
@@ -1911,13 +1957,14 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         auto const losses_now = [&](int stm) { return (stm == 0) == (WIN_PARITY == 1); };
         auto const loss_depth = [&](int stm, int ply) { return !R.halved || losses_now(stm) ? ply : ply - 1; };      // the deepest of them
         auto const win_depth = [&](int stm, int ply) { return R.halved && losses_now(stm) ? ply - 1 : ply; };
-        int const extra = R.halved ? 0 : 1;                                    // and as many depths before it
+        int const extra = R.halved || outcomes ? 0 : 1;                        // and as many depths before it
         // the sweep of side stm that acts on a win or a loss
-        auto const turn = [&](int stm, bool wins, int plies) { return !R.halved ? plies + (plies + stm) % 2 : plies + (losses_now(stm) == wins); };
+        auto const turn = [&](int stm, bool wins, int plies) { return outcomes ? sweeps.ply + (sweeps.ply + stm) % 2 : !R.halved ? plies + (plies + stm) % 2 : plies + (losses_now(stm) == wins); };
 
         // to a later window: the finished depths to the scratch file, the last rank of this one along, the waiting list in
         double t_window = 0;
-        auto const go_to = [&](int n) {
+        [[maybe_unused]] auto const go_to = [&](int n) {
+                if constexpr (!outcomes) {
                 auto const tr = std::chrono::steady_clock::now();
                 values::Window const old = window, now = window.at(n);
                 auto& left = windows.leave(old.n, std::uint64_t(n_tables) * NB);
@@ -1959,14 +2006,15 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         add(std::transform_reduce(policy, places.begin(), places.end(), Found{}, std::plus<>{}, lay));
                 }
                 t_window += seconds_since(tr);
+                }
         };
 
         // the sweep of one side at a ply: its own table, and the other side's, which its moves and unmoves lead into. false:
-        // cut short by a stop. A sweep may be run again from where it began: what it has marked it marks again, the same
+        // cut short by a stop. It is then run again, for what is left of it: what it has marked it marks again, the same, or has left behind
         auto const sweep = [&](Table const& own, Table const& other, int const ply) -> bool {
                 bool const loss_phase = !sym || own.stm == 0, win_phase = !sym || own.stm == 1;
                 std::size_t const col = std::size_t(own.k), opp = std::size_t(other.k);
-                int const de = loss_depth(own.stm, ply), dw = win_depth(own.stm, ply);
+                int const de = outcomes ? 0 : loss_depth(own.stm, ply), dw = outcomes ? 1 : win_depth(own.stm, ply);
                 auto const count = [&](bool wins, int d) {
                         auto const at = d < 0 ? counts[col].end() : counts[col].find(value(wins, d));
                         return at == counts[col].end() ? std::int64_t(0) : at->second;
@@ -1975,18 +2023,20 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 std::int64_t const n_loss = loss_phase ? count_now(false, de) : 0, n_win = win_phase ? count_now(true, dw) : 0;
                 auto const lost_in = [&](int d) { return d < 0 ? values::candidate : window.loss(R.rank(d)); };
                 auto const won_in = [&](int d) { return d < 0 ? values::candidate : window.win(R.rank(d)); };
-                Code const lost = lost_in(de), won = won_in(dw), lost1 = lost_in(de - extra), won1 = won_in(dw - extra);     // (1: the depth before)
+                Code const lost = outcomes ? wdl::new_loss : lost_in(de), won = outcomes ? wdl::new_win : won_in(dw), lost1 = lost_in(de - extra), won1 = won_in(dw - extra);     // (1: the depth before)
                 // the wins of the other side that nothing can make faster any more, a code beyond the fastest win if there are none
-                int const due = !R.halved ? (ply == 0 ? values::fastest + 1 : window.win(ply - 1)) : ply <= WIN_PARITY ? values::fastest + 1 : window.win(R.rank(ply - 1 - WIN_PARITY));
-                if (dir_mode == 2 && win_phase) sweeps.dir_next[opp] = double(sweeps.undecided[opp]) < alpha * double(n_win) ? Dir::forward : Dir::retro;
+                int const due = outcomes ? wdl::win : !R.halved ? (ply == 0 ? values::fastest + 1 : window.win(ply - 1)) : ply <= WIN_PARITY ? values::fastest + 1 : window.win(R.rank(ply - 1 - WIN_PARITY));
+                if (dir_mode == 2 && win_phase && !sweeps.again) sweeps.dir_next[opp] = double(sweeps.undecided[opp]) < alpha * double(n_win) ? Dir::forward : Dir::retro;
                 bool const mark = sweeps.dir_next[opp] == Dir::retro && n_win != 0;
                 bool const check = loss_phase && sweeps.pending[col], fwd = check && sweeps.dir_next[col] == Dir::forward;
-                auto const swept = [&] {
+                auto const swept = [&](bool candidates) {
                         if (loss_phase) sweeps.pending[col] = false;
-                        if (win_phase && n_win != 0) sweeps.pending[opp] = true;
+                        if (win_phase && n_win != 0 && (!mark || candidates)) sweeps.pending[opp] = true;
+                        if (outcomes && loss_phase) counts[col].erase(loss(0));
+                        if (outcomes && win_phase) counts[col].erase(win(1));
+                        sweeps.again = false;
                 };
-                if (!check && !mark && n_loss == 0) { swept(); return true; }   // the other side's next sweep looks at every unknown cell
-                sweeps.forward_sweeps += fwd;
+                if (!check && !mark && n_loss == 0 && !(outcomes && n_win != 0)) { swept(false); return true; }   // the other side's next sweep looks at every unknown cell
                 auto const ts = std::chrono::steady_clock::now();
                 Found tally = reduce_blocks<Found>(policy, P, [&](std::uint64_t lo, std::uint64_t hi) {
                         Found t;
@@ -1997,7 +2047,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         std::int64_t open = 0;
                         // a loss in de - i: its predecessors have won
                         auto const mark_wins = [&](Place const& w, int i) {
-                                Code const marked = window.win(R.rank(de - i + 1));
+                                Code const marked = outcomes ? wdl::new_win : window.win(R.rank(de - i + 1));
                                 ludi_moves::for_each_predecessor_inside(g, w.p, w.gp, men_inside(), [&](std::uint64_t u) {
                                         Code c = other.get(u);
                                         while (c >= values::candidate && c < marked) {
@@ -2014,7 +2064,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         auto const mark_candidates = [&](Place const& w) {
                                 ludi_moves::for_each_predecessor_inside(g, w.p, w.gp, men_inside(), [&](std::uint64_t u) {
                                         Code c = other.get(u);
-                                        while (c == values::unknown) if (other.cas(u, c, values::candidate)) return;
+                                        while (c == values::unknown) if (other.cas(u, c, values::candidate)) { t.candidates = true; return; }
                                 });
                         };
                         auto const check_loss = [&](std::uint64_t q, Code c) {
@@ -2031,24 +2081,31 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                         return;
                                 }
                                 // the moves out all lose (else pass 0 had written a win or a draw)
+                                ++t.losses;
+                                if constexpr (outcomes) { own.put(q, wdl::loss); mark_wins(w, 0); return; }
                                 int e = R.win_plies(window.rank(slowest)) + 1;
                                 ludi_moves::for_each_quiet_exit(w.p, men_inside(), [&](Move const& mv) { e = std::max(e, plies(move_value(w.p, mv))); });
                                 own.put(q, code_of(false, e, q - lo, deep));
-                                ++t.losses;
                                 if (int const i = de - e; i >= 0 && i <= extra) { ++n_lost[std::size_t(i)]; mark_wins(w, i); } else ++t.counts[col][loss(e)];
                         };
                         auto const handle = [&](std::uint64_t q) {
                                 ++t.scanned;
                                 Code const c = own.get(q);
                                 if (c == values::candidate || c == values::unknown) { if (check) check_loss(q, c); }
-                                else if (loss_phase && (c == lost || c == lost1)) mark_wins(own.position(q), c == lost ? 0 : 1);
-                                else if (mark && (c == won || c == won1)) mark_candidates(own.position(q));
+                                else if (loss_phase && (c == lost || c == lost1)) {
+                                        if constexpr (outcomes) own.put(q, wdl::loss);
+                                        mark_wins(own.position(q), c == lost ? 0 : 1);
+                                }
+                                else if (win_phase && (c == won || c == won1)) {
+                                        if constexpr (outcomes) own.put(q, wdl::win);
+                                        if (mark) mark_candidates(own.position(q));
+                                }
                         };
                         // the codes it stops at: a candidate also stands for what it need not look for
                         auto const either = [](bool any, Code c) { return any ? c : values::candidate; };
-                        Code const c1 = either(n_loss != 0, lost), c2 = either(mark, won), c3 = either(n_loss != 0, lost1), c4 = either(mark, won1);
-                        auto const scan = [&](auto... codes) { for_each_code(own.cells, lo, hi, std::array<Code, sizeof...(codes)>{ codes... }, handle); };
-                        if (!R.halved) {
+                        Code const c1 = either(n_loss != 0, lost), c2 = either(mark || (outcomes && n_win != 0), won), c3 = either(n_loss != 0, lost1), c4 = either(mark, won1);
+                        auto const scan = [&](auto... codes) { own.for_each_code(lo, hi, std::array<Code, sizeof...(codes)>{ codes... }, handle); };
+                        if (extra != 0) {
                                 if (fwd) scan(values::candidate, c1, c2, c3, c4, values::unknown);
                                 else if (loss_phase) scan(values::candidate, c1, c2, c3, c4);
                                 else scan(won, won1 == values::candidate ? won : won1);
@@ -2060,7 +2117,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         if (n_marked[0] + n_marked[1] != 0) {
                                 for (int i : { 0, 1 })
                                         if (n_marked[std::size_t(i)] != 0) t.counts[opp][win_value(de - i + 1)] += n_marked[std::size_t(i)];
-                                for (int c = values::deep_win + 1; c <= values::fastest; ++c)
+                                if (!outcomes) for (int c = values::deep_win + 1; c <= values::fastest; ++c)
                                         if (replaced[std::size_t(c)] != 0) t.counts[opp][win_value(R.win_plies(window.rank(c)))] -= replaced[std::size_t(c)];
                         }
                         for (int i : { 0, 1 })
@@ -2070,13 +2127,18 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         deep.write(windows, col * NB + lo / block_size, hi - lo, t);
                         return t;
                 });
-                bool const cut = tally.cut;
+                bool const cut = tally.cut, candidates = tally.candidates;
                 std::uint64_t const scanned = tally.scanned, losses = tally.losses, wins = tally.wins;
                 add(std::move(tally));
-                if (cut) return false;
-                swept();
+                if (cut) {                                      // what has been marked stays marked
+                        sweeps.again = true;
+                        sweeps.pending[opp] |= candidates;
+                        return false;
+                }
+                swept(candidates);
                 ++sweeps.n;
-                if (logged) plog.sweep(ply + 1, own.stm, fwd, R.halved || de == 0 ? std::format("{}/{}", de, de + 1) : std::format("{}-{}/{}-{}", de - 1, de, de, de + 1),
+                sweeps.forward_sweeps += fwd;
+                if (logged) plog.sweep(outcomes ? sweeps.n : ply + 1, own.stm, fwd, outcomes ? "-" : R.halved || de == 0 ? std::format("{}/{}", de, de + 1) : std::format("{}-{}/{}-{}", de - 1, de, de, de + 1),
                                        scanned, losses, wins, seconds_since(ts));
                 return true;
         };
@@ -2088,7 +2150,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         std::size_t const k = std::size_t(t.k);
                         bool const loss_phase = !sym || t.stm == 0, win_phase = !sym || t.stm == 1;
                         if (loss_phase && sweeps.pending[k]) best = std::min(best, sweeps.ply + (sweeps.ply + t.stm) % 2);
-                        for (auto at = counts[k].lower_bound(loss(std::max(sweeps.ply - 1, 0))); at != counts[k].end(); ++at) {
+                        for (auto at = outcomes ? counts[k].begin() : counts[k].lower_bound(loss(std::max(sweeps.ply - 1, 0))); at != counts[k].end(); ++at) {
                                 bool const wins = is_win(at->first);
                                 if (!(wins ? win_phase : loss_phase)) continue;
                                 int const ply = turn(t.stm, wins, plies(at->first));
@@ -2102,37 +2164,38 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 if (saved && saved->due()) rest(std::format("before sweep {}", ply + 1));
                 int const stm = ply % 2;
                 // the window that has every depth of this sweep, the wins it marks too: by way of the waiting lists before it
-                if (int const top = R.rank(loss_depth(stm, ply) + 1); !window.has(top)) {
+                if (int const top = R.rank(loss_depth(stm, ply) + 1); !outcomes && !window.has(top)) {
                         int const low = std::min(R.rank(loss_depth(stm, ply) - extra), R.rank(win_depth(stm, ply) - extra)), to = (low - 1) / window.step;
                         while (window.n < to) go_to(windows.waiting.empty() ? to : std::min(to, windows.waiting.begin()->first));
                         continue;                                       // the lists may have shown that there is nothing to do
                 }
-                Sweeps const before = sweeps;
                 if (sweep(table[std::size_t(stm)], table[std::size_t(1 - stm)], ply)) sweeps.ply = ply + 1;
-                else {
-                        auto const undecided = sweeps.undecided;        // (what has been decided stays decided)
-                        sweeps = before;
-                        sweeps.undecided = undecided;
-                        rest(std::format("before sweep {}", ply + 1));
-                }
+                else rest(std::format("in sweep {}", ply + 1));
         }
         double const t_sweeps = seconds_since(t1);
         int longest = -1;
-        for (Counts const& c : counts) if (!c.empty()) longest = std::max(longest, plies(c.rbegin()->first));
+        if (!outcomes) for (Counts const& c : counts) if (!c.empty()) longest = std::max(longest, plies(c.rbegin()->first));
         plog.done(sweeps.n + 1, 0, longest, P * std::uint64_t(n_tables), seconds_since(t0));
         std::atomic_ref(g_stats.rounds).fetch_add(seconds_since(t1), std::memory_order_relaxed);
-        if (logged)
+        if (logged && outcomes) std::cout << "engine (three bits, " << (sym ? "one table" : "two tables") << "): " << sweeps.n << " passes, " << sweeps.forward_sweeps << " forward, " << duration(t_sweeps) << std::endl;
+        else if (logged)
                 std::cout << "engine steps (signed bytes, " << (n_tables == 1 ? "one table" : "two tables") << ", table " << thousands(P * std::uint64_t(n_tables)) << " bytes): sweeps " << duration(t_sweeps) << " (" << sweeps.n << " sweeps, "
                           << sweeps.forward_sweeps << " forward), " << window.n + 1 << (window.n == 0 ? " window" : " windows") << " (" << duration(t_window) << "), snapshots " << thousands(windows.bytes()) << " bytes" << std::endl;
 
         // the values: the sink reads them from the cells it has lent, or takes them block by block
-        if (lent[0]) { bytes_sink->solved(std::move(solved)); return; }
+        if (in_place) {
+                if constexpr (!outcomes) dynamic_cast<ByteSink&>(sink).solved(std::move(solved));
+                return;
+        }
         for (int k = 0; k < n_tables; ++k)
                 for_blocks(policy, P, [&](std::uint64_t lo, std::uint64_t hi) {
                         std::array<std::uint16_t, block_size> v;
                         auto const out = std::span(v).first(hi - lo);
-                        solved->depths(k, NB, table[std::size_t(k)].cells, lo, out);
-                        std::ranges::transform(out, out.begin(), [](std::uint16_t d) { return from_depth(d); });
+                        if constexpr (outcomes) for (std::uint64_t q = lo; q < hi; ++q) out[q - lo] = wdl::value(lent[std::size_t(k)].get(q));
+                        else {
+                                solved->depths(k, NB, table[std::size_t(k)].cells, lo, out);
+                                std::ranges::transform(out, out.begin(), [](std::uint16_t d) { return from_depth(d); });
+                        }
                         sink.put_block(k, g, lo, out);
                 });
 }
@@ -2140,13 +2203,12 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
 template<class ExecutionPolicy>
 void solve_group(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPolicy const& policy, bool alone = true)
 {
-        if (g_eng.signed_bytes()) solve_group_signed(g, sink, policy, alone);
+        if (dynamic_cast<wdl::Sink*>(&sink)) solve_group_signed<wdl::Cells>(g, sink, policy, alone);
+        else if (g_eng.signed_bytes()) solve_group_signed<ByteCells>(g, sink, policy, alone);
         else if (g_eng.bits == 3) solve_group_engine<eng::Bits3>(g, sink, policy, g_eng, alone);
         else if (g_eng.bits == 4) solve_group_engine<eng::Nibbles>(g, sink, policy, g_eng, alone);
         else solve_group_engine<eng::Bytes>(g, sink, policy, g_eng, alone);
 }
-
-#include "wdl.hpp"
 
 // ---------------------------------------------------------------- one material
 
@@ -2189,7 +2251,7 @@ MemoryNeed memory_need(Material c)
         bool const whole = groups.size() == 1 && groups[0].all && groups[0].P == mi.size;
         bool const lent = g_byte_sink && g_eng.bits == 8 && g_eng.ordered && whole && (!one || one_table);
         bool const outcomes = g_metric == Metric::wdl;          // the engine's table is the sink, and there is nothing else
-        std::uint64_t const engine = outcomes ? 0 : (lent ? 0 : (T * std::uint64_t(g_eng.bits) + 7) / 8) + T / 8;
+        std::uint64_t const engine = outcomes ? (whole ? 0 : 2 * wdl::Sink::bytes(m.max_group)) : (lent ? 0 : (T * std::uint64_t(g_eng.bits) + 7) / 8) + T / 8;
         // the probe files at the end, at least a sub-table at a time (rpvf::pair_wide): RePair's tables (96 MB) and a table of
         // 64 MB per thread, its sequence (a byte per position), the don't-care bits, the pages of the sub-table (at
         // most a byte per position). The dependency file's sub-tables come first, the same, without don't-care bits
@@ -2440,17 +2502,21 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         g_stats = {};
         // the checkpoint, and where an earlier build of c stopped (see g_checkpoint)
         std::optional<checkpoint::Checkpoint> saved;
-        auto* const whole = groups.size() == 1 && groups[0].all && g_eng.bits == 8 && g_eng.ordered ? dynamic_cast<ByteSink*>(sink.get()) : nullptr;
+        bool const whole = groups.size() == 1 && groups[0].all && g_eng.bits == 8 && g_eng.ordered && !g_group_files && g_byte_sink;
+        auto const values_of_sink = [&](auto& a) {
+                if (auto* const s = dynamic_cast<ByteSink*>(sink.get())) s->state(a);
+                else dynamic_cast<wdl::Sink&>(*sink).state(a);
+        };
         Phase phase = Phase::solving;
         if (whole) {
                 auto const number = [](char const* name, double otherwise) { char const* const e = std::getenv(name); return e && *e ? std::atof(e) : otherwise; };
                 saved.emplace(dir + "/checkpoint" + store_suffix() + "/" + probe_name(c) + ".ckpt",
-                              std::format("tbgen 3 {} {} {} {} parity {} exits {} direct {} window {} sides {}", g_eng.signed_bytes() ? "signed" : "generic", probe_tag(DEP), probe_name(c), metric_name(), g_eng.parity, g_eng.exit_depths, g_esc,
+                              std::format("tbgen 4 {} {} {} {} parity {} exits {} direct {} window {} sides {}", g_eng.signed_bytes() ? "signed" : "generic", probe_tag(DEP), probe_name(c), metric_name(), g_eng.parity, g_eng.exit_depths, g_esc,
                                           number("EGDB_RTB_WINDOW", 0), sides(c)),
                               std::chrono::milliseconds(std::int64_t(60'000 * number("EGDB_CHECKPOINT", 60))), std::int64_t(number("EGDB_CHECKPOINT_POLLS", 0)));
                 g_checkpoint = &*saved;
                 if (saved->exists()) {
-                        if (saved->load([&](auto& a) { a(phase); if (phase == Phase::solved) whole->state(a); }))
+                        if (saved->load([&](auto& a) { a(phase); if (phase == Phase::solved) values_of_sink(a); }))
                                 std::cout << "resumed from " << saved->path() << (phase == Phase::solved ? ": solved, to be written" : "") << std::endl;
                         else {
                                 std::cout << saved->path() << " is damaged, or of another build: from the start" << std::endl;
@@ -2466,8 +2532,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                 Group& g = groups[k];
                 g.load();                                       // its list of configurations, if it has one
                 sink->begin_group(k, g);
-                if (auto* const cells = dynamic_cast<wdl::Sink*>(sink.get())) wdl::solve(g, *cells, how);
-                else solve_group(g, *sink, how, alone);
+                solve_group(g, *sink, how, alone);
                 sink->end_group();
                 if (!sink->keeps_groups()) g.release();
         };
@@ -2504,7 +2569,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         if (bytes_sink && bytes_sink->tokens()) std::cout << "escape tokens: " << bytes_sink->tokens() << " positions beyond the direct range" << std::endl;
         // solved: a stop from here on saves the values, while the files are being written
         if (saved) {
-                auto const save_solved = [&] { save_checkpoint(Phase::solved, "solved", [&](auto& a) { whole->state(a); }); };
+                auto const save_solved = [&] { save_checkpoint(Phase::solved, "solved", values_of_sink); };
                 if (saved->due()) save_solved();
                 saved->on_stop(save_solved);
         }
@@ -4255,7 +4320,6 @@ int main(int argc, char* argv[])
                 g_dep = dep_from_env();
                 if (g_metric == Metric::wdl) {
                         if (LONE_KING_RULE) { std::cerr << "build: a limit on the moves of an ending needs depths" << std::endl; return 2; }
-                        if (g_granularity != Granularity::material) { std::cerr << "build: wdl solves a material whole" << std::endl; return 2; }
                         g_dep = g_byte_sink = true;             // its inputs are the dependency files, its table the sink
                         g_sink_auto = g_group_files = g_write_stats = false;    // (no plies to count)
                 }

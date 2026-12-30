@@ -342,21 +342,24 @@ What is left of the value line of the other metrics fits a signed number of thre
 
 At the end −3 is a loss, +3 a win and the rest a draw.
 
-* **The passes are those of the DTC**, White and Black in turn, with "what is new" for "the plies p − 1 and p". Only the start differs: the DTC
-  has White's losses in 0 in its first pass and those in 1 in its third, WDL has both in the first. After that White is a turn ahead.
+* **It is the same loop** as that of the DTM, DTC and DTZ (`solve_group_signed`), over another kind of cell: `wdl::Cells` instead of
+  `ByteCells`. A pass acts on "what is new" instead of on "the plies p − 1 and p", and there are no depths, no windows and no faster wins.
+  Only the start differs: the DTC has White's losses in 0 in its first pass and those in 1 in its third, WDL has both in the first. After
+  that White is a turn ahead.
 * **Forward or backward** is chosen by the counts, as in the others: forward if the other side has fewer than two open positions per new win.
 * **A candidate counts only +3.** With +2 as well some losses would be found a pass earlier, but which would depend on the order of the
   cells and on the threads. Now every pass finds the same in every run. (With one table, of a one-sided material, the number of positions
   looked at can differ by a few: some are won by another thread just before their turn.)
-* **21 cells in a word of 64 bits**, so a cell changes in one atomic step. The cells with work have the middle bit set and are not +3.
+* **21 cells in a word of 64 bits**, so a cell changes in one atomic step.
 
 ```
 tbgen build <dir> wp bp wm bm wdl [threads=N] [mem=MB]
 ```
 
 It writes `wdl/<name>.wdl`, byte for byte the file of a dtm build, and the dependency file `depw/<name>.depw`, and reads nothing but
-dependency files. Not there yet: checkpoints, a ver, and a try with `configure` and the Snakefile. It refuses Frisian draughts, whose two
-kings against one need depths. Writing the files takes more memory than solving: RePair needs about two bytes per position of a side.
+dependency files. It stops and resumes, and solves in parts (`tempi`, `configuration`), as the others do. Not there yet: a ver, and a try
+with `configure` and the Snakefile. It refuses Frisian draughts, whose two kings against one need depths. Writing the files takes more
+memory than solving: RePair needs about two bytes per position of a side.
 
 One material of 8x8 Russian giveaway (`05-02-03-01-01`, 18.5 M positions), one thread:
 
