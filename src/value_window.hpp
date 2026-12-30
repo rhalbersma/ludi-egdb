@@ -14,7 +14,8 @@
 //
 // Of a dtm rank k is 2k or 2k + 1 plies: a win and a loss never take the same number of plies modulo 2, so the sign tells
 // which. Of a dtz it is k plies: the loser can be made to convert, so wins and losses both take any number.
-// The window slides: window n starts at rank step * n and has step + 2 ranks, its first the last-but-one of window n - 1.
+// The window slides: window n starts at rank step * n and shares its first ranks with the end of window n - 1: two of a dtm, three
+// of a dtz, where a sweep takes two depths.
 // Going to a later window (see Windows) writes the depths that are finished to a scratch file, and they become +-127: this
 // fast or faster, the depth is on disk. The depths found ahead of their window wait in lists in the same file, a list per
 // window, as the bytes they will be there.
@@ -54,19 +55,20 @@ struct Ranks {
         constexpr int rank(int plies) const { return halved ? plies >> 1 : plies; }
 };
 
-// Window n, at ranks step * n and on
+// Window n, at ranks step * n and on, the first of them in the window before it too
 struct Window {
-        static constexpr int full = 123;                        // +-3 is the last of its step + 2 ranks
-        int step = full, n = 0;
+        static constexpr int ranks = 125;                       // +-3 is the last of them
+        int overlap = 2, step = ranks - overlap, n = 0;
 
+        constexpr Window at(int number) const { return { overlap, step, number }; }
         constexpr int first() const { return step * n; }
-        constexpr int last() const { return first() + step + 1; }
+        constexpr int last() const { return first() + step + overlap - 1; }
         constexpr bool has(int rank) const { return rank <= last(); }
         constexpr int rank(int c) const { return fastest - (c < 0 ? -c : c) + first(); }
         constexpr Code win(int rank) const { return Code(fastest - (rank - first())); }
         constexpr Code loss(int rank) const { return Code(-win(rank)); }
         // the window whose waiting list has a rank beyond this one: the first that holds it
-        constexpr int waits_in(int rank) const { return (rank - 2) / step; }
+        constexpr int waits_in(int rank) const { return (rank - overlap) / step; }
         // whether c says only "this fast or faster"
         constexpr bool finished(int c) const { return n != 0 && (c == fastest || c == -fastest); }
 };

@@ -295,6 +295,7 @@ The loop:
 | Can a win still improve? | no | no | no | yes: pass 0 finds a slow one, a move inside a faster one |
 | A new loss is | a loss | one ply after its slowest win | one ply after its slowest win | one ply after its slowest win, inside or out |
 | Parity of the plies | none | wins and losses take both | wins and losses take both | wins odd, losses even (giveaway: the other way round) |
+| A sweep of one side acts on | what is new | plies p − 1 and p | plies p − 1 and p | the losses of one ply, the wins of one |
 | A step of a cell's byte | none | 1 ply | 1 ply | 2 plies |
 | A window of 125 depths | none | 125 plies | 125 plies | 250 plies |
 | Bits per position in the table | 2 | 8 | 8 | 8 |

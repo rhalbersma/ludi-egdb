@@ -445,7 +445,7 @@ struct SolvedValues {
                         auto const part = std::span(cells + at, to - at);
                         if (std::ranges::any_of(part, [&](values::Code c) { return window.finished(c); }))
                                 windows.for_each_left(std::uint64_t(k) * n_blocks + block, [&](int n, std::span<values::Code const> b) {
-                                        values::Window const then{ window.step, n };
+                                        values::Window const then = window.at(n);
                                         for (std::uint64_t q = at; q < to; ++q)
                                                 if (int const c = b[q - first]; c != 0)
                                                         out[q - lo] = std::uint16_t(to_depth(c > 0 ? win(ranks.win_plies(then.rank(c))) : loss(ranks.loss_plies(then.rank(c)))));
@@ -1658,7 +1658,8 @@ bool own_mirror_image(Group const& g) { return g.all || (g.white < 0 && g.only =
 //
 // Pass 0 looks up every move that leaves the group and writes what it knows: a win at once with its depth, also when a
 // move inside may still win faster; a loss or a draw only when every move leaves. A depth beyond the window goes to the
-// waiting list of its own window. Ply p then sweeps colour p mod 2 and acts on three bytes:
+// waiting list of its own window. Ply p then sweeps colour p mod 2 and acts on three bytes (of a dtc or dtz, where a win and a
+// loss both take any number of plies, those of ply p - 1 and of ply p):
 //   a loss of this ply   its predecessors have won, a ply later. A faster win replaces a slower one, unless the position
 //                        has a capture: then the move just taken back was not legal, and its win is exact
 //   a win of this ply    nothing faster can come any more: its unknown predecessors become candidates
@@ -1758,8 +1759,9 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         auto& window = solved->window;
         auto& windows = solved->windows;
         auto& counts = solved->counts;
+        if (!R.halved) window = { .overlap = 3, .step = values::Window::ranks - 3 };     // (a sweep takes two depths, and marks one more)
         if (char const* e = std::getenv("EGDB_RTB_WINDOW"); e && *e)    // a smaller window (plies), to test the later ones
-                window.step = std::clamp(R.rank(std::atoi(e)) - 2, 1, values::Window::full);
+                window.step = std::clamp(R.rank(std::atoi(e)) - window.overlap, 1, window.step);
         static int const dir_mode = [] {
                 std::string const e = std::getenv("EGDB_RTB_DIR") ? std::getenv("EGDB_RTB_DIR") : "auto";
                 return e == "retro" ? 0 : e == "forward" ? 1 : 2;
@@ -1822,7 +1824,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         auto const code_of = [&](bool wins, int plies, std::uint64_t at, Deep& deep) -> Code {
                 int const rank = R.rank(plies);
                 if (window.has(rank)) return wins ? window.win(rank) : window.loss(rank);
-                values::Window const then{ window.step, window.waits_in(rank) };
+                values::Window const then = window.at(window.waits_in(rank));
                 deep.blocks.try_emplace(then.n).first->second[at] = wins ? then.win(rank) : then.loss(rank);
                 return wins ? values::deep_win : values::deep_loss;
         };
@@ -1902,19 +1904,20 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         // (the even plies) has its losses of depth p and Black its wins of depth p (giveaway, its wins in 0 first: the other
         // way round), so a loss in d of one side marks the other's wins in d + 1 for its next sweep, and a win in d its
         // candidates, checked in its next sweep for d + 1.
-        // Without the parity both sides have losses and wins of every depth: depth d is two sweeps, White's 2d and Black's
-        // 2d + 1, and each acts on its losses and its wins of depth d. A win found in it, of depth d + 1, has its turn in the next two
+        // Without the parity both sides have losses and wins of every depth, and ply p acts on those of p - 1 and of p: they rest
+        // on the other side's of p - 2 and p - 1, the ones of ply p - 1. So a ply is one sweep here too
         auto const losses_now = [&](int stm) { return (stm == 0) == (WIN_PARITY == 1); };
-        auto const loss_depth = [&](int stm, int ply) { return !R.halved ? ply / 2 : losses_now(stm) ? ply : ply - 1; };
-        auto const win_depth = [&](int stm, int ply) { return !R.halved ? ply / 2 : losses_now(stm) ? ply - 1 : ply; };
+        auto const loss_depth = [&](int stm, int ply) { return !R.halved || losses_now(stm) ? ply : ply - 1; };      // the deepest of them
+        auto const win_depth = [&](int stm, int ply) { return R.halved && losses_now(stm) ? ply - 1 : ply; };
+        int const extra = R.halved ? 0 : 1;                                    // and as many depths before it
         // the sweep of side stm that acts on a win or a loss
-        auto const turn = [&](int stm, bool wins, int plies) { return !R.halved ? 2 * plies + stm : plies + (losses_now(stm) == wins); };
+        auto const turn = [&](int stm, bool wins, int plies) { return !R.halved ? plies + (plies + stm) % 2 : plies + (losses_now(stm) == wins); };
 
         // to a later window: the finished depths to the scratch file, the last rank of this one along, the waiting list in
         double t_window = 0;
         auto const go_to = [&](int n) {
                 auto const tr = std::chrono::steady_clock::now();
-                values::Window const old = window, now{ old.step, n };
+                values::Window const old = window, now = window.at(n);
                 auto& left = windows.leave(old.n, std::uint64_t(n_tables) * NB);
                 for (int k = 0; k < n_tables; ++k)
                         for_blocks(policy, P, [&](std::uint64_t lo, std::uint64_t hi) {
@@ -1966,11 +1969,13 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         auto const at = d < 0 ? counts[col].end() : counts[col].find(value(wins, d));
                         return at == counts[col].end() ? std::int64_t(0) : at->second;
                 };
-                std::int64_t const n_loss = loss_phase ? count(false, de) : 0, n_win = win_phase ? count(true, dw) : 0;
-                Code const lost = de < 0 ? values::candidate : window.loss(R.rank(de)), won = dw < 0 ? values::candidate : window.win(R.rank(dw)),
-                           marked = window.win(R.rank(de + 1));
+                auto const count_now = [&](bool wins, int d) { return count(wins, d) + (extra != 0 ? count(wins, d - extra) : 0); };
+                std::int64_t const n_loss = loss_phase ? count_now(false, de) : 0, n_win = win_phase ? count_now(true, dw) : 0;
+                auto const lost_in = [&](int d) { return d < 0 ? values::candidate : window.loss(R.rank(d)); };
+                auto const won_in = [&](int d) { return d < 0 ? values::candidate : window.win(R.rank(d)); };
+                Code const lost = lost_in(de), won = won_in(dw), lost1 = lost_in(de - extra), won1 = won_in(dw - extra);     // (1: the depth before)
                 // the wins of the other side that nothing can make faster any more, a code beyond the fastest win if there are none
-                int const due = !R.halved ? window.win(R.rank(de)) : ply <= WIN_PARITY ? values::fastest + 1 : window.win(R.rank(ply - 1 - WIN_PARITY));
+                int const due = !R.halved ? (ply == 0 ? values::fastest + 1 : window.win(ply - 1)) : ply <= WIN_PARITY ? values::fastest + 1 : window.win(R.rank(ply - 1 - WIN_PARITY));
                 if (dir_mode == 2 && win_phase) sweeps.dir_next[opp] = double(sweeps.undecided[opp]) < alpha * double(n_win) ? Dir::forward : Dir::retro;
                 bool const mark = sweeps.dir_next[opp] == Dir::retro && n_win != 0;
                 bool const check = loss_phase && sweeps.pending[col], fwd = check && sweeps.dir_next[col] == Dir::forward;
@@ -1986,15 +1991,17 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         if (saved && saved->stopping()) { t.cut = true; return t; }
                         Deep deep;
                         std::array<std::int32_t, 256> replaced{};               // the other side's slower wins that a faster one replaced, by byte
-                        std::int64_t n_marked = 0, open = 0, n_lost = 0;
-                        // a loss: its predecessors have won
-                        auto const mark_wins = [&](Place const& w) {
+                        std::array<std::int64_t, 2> n_marked{}, n_lost{};       // of a loss in de, and in de - 1
+                        std::int64_t open = 0;
+                        // a loss in de - i: its predecessors have won
+                        auto const mark_wins = [&](Place const& w, int i) {
+                                Code const marked = window.win(R.rank(de - i + 1));
                                 ludi_moves::for_each_predecessor_inside(g, w.p, w.gp, men_inside(), [&](std::uint64_t u) {
                                         Code c = other.get(u);
                                         while (c >= values::candidate && c < marked) {
                                                 if (c >= values::deep_win && ludi_moves::has_capture(other.at(u))) return;
                                                 if (!other.cas(u, c, marked)) continue;
-                                                ++n_marked;
+                                                ++n_marked[std::size_t(i)];
                                                 if (c > values::deep_win) ++replaced[std::size_t(c)];
                                                 t.wins += c < values::deep_win;
                                                 open += c == values::unknown || c == values::candidate;
@@ -2026,26 +2033,36 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 ludi_moves::for_each_quiet_exit(w.p, men_inside(), [&](Move const& mv) { e = std::max(e, plies(move_value(w.p, mv))); });
                                 own.put(q, code_of(false, e, q - lo, deep));
                                 ++t.losses;
-                                if (e == de) { ++n_lost; mark_wins(w); } else ++t.counts[col][loss(e)];
+                                if (int const i = de - e; i >= 0 && i <= extra) { ++n_lost[std::size_t(i)]; mark_wins(w, i); } else ++t.counts[col][loss(e)];
                         };
                         auto const handle = [&](std::uint64_t q) {
                                 ++t.scanned;
                                 Code const c = own.get(q);
                                 if (c == values::candidate || c == values::unknown) { if (check) check_loss(q, c); }
-                                else if (loss_phase && c == lost) mark_wins(own.position(q));
-                                else if (mark && c == won) mark_candidates(own.position(q));
+                                else if (loss_phase && (c == lost || c == lost1)) mark_wins(own.position(q), c == lost ? 0 : 1);
+                                else if (mark && (c == won || c == won1)) mark_candidates(own.position(q));
                         };
-                        Code const c1 = n_loss != 0 ? lost : values::candidate, c2 = mark ? won : values::candidate;
-                        if (fwd) for_each_code(own.cells, lo, hi, std::array<Code, 4>{ values::candidate, c1, c2, values::unknown }, handle);
-                        else if (!sym) for_each_code(own.cells, lo, hi, std::array<Code, 3>{ values::candidate, c1, c2 }, handle);
-                        else if (loss_phase) for_each_code(own.cells, lo, hi, std::array<Code, 2>{ values::candidate, c1 }, handle);
-                        else for_each_code(own.cells, lo, hi, std::array<Code, 1>{ won }, handle);
-                        if (n_marked != 0) {
-                                t.counts[opp][win_value(de + 1)] += n_marked;
+                        // the codes it stops at: a candidate also stands for what it need not look for
+                        auto const either = [](bool any, Code c) { return any ? c : values::candidate; };
+                        Code const c1 = either(n_loss != 0, lost), c2 = either(mark, won), c3 = either(n_loss != 0, lost1), c4 = either(mark, won1);
+                        auto const scan = [&](auto... codes) { for_each_code(own.cells, lo, hi, std::array<Code, sizeof...(codes)>{ codes... }, handle); };
+                        if (!R.halved) {
+                                if (fwd) scan(values::candidate, c1, c2, c3, c4, values::unknown);
+                                else if (loss_phase) scan(values::candidate, c1, c2, c3, c4);
+                                else scan(won, won1 == values::candidate ? won : won1);
+                        }
+                        else if (fwd) scan(values::candidate, c1, c2, values::unknown);
+                        else if (!sym) scan(values::candidate, c1, c2);
+                        else if (loss_phase) scan(values::candidate, c1);
+                        else scan(won);
+                        if (n_marked[0] + n_marked[1] != 0) {
+                                for (int i : { 0, 1 })
+                                        if (n_marked[std::size_t(i)] != 0) t.counts[opp][win_value(de - i + 1)] += n_marked[std::size_t(i)];
                                 for (int c = values::deep_win + 1; c <= values::fastest; ++c)
                                         if (replaced[std::size_t(c)] != 0) t.counts[opp][win_value(R.win_plies(window.rank(c)))] -= replaced[std::size_t(c)];
                         }
-                        if (n_lost != 0) t.counts[col][loss(de)] += n_lost;
+                        for (int i : { 0, 1 })
+                                if (n_lost[std::size_t(i)] != 0) t.counts[col][loss(de - i)] += n_lost[std::size_t(i)];
                         t.undecided[opp] -= open;
                         t.undecided[col] -= std::int64_t(t.losses);
                         deep.write(windows, col * NB + lo / block_size, hi - lo, t);
@@ -2057,7 +2074,8 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 if (cut) return false;
                 swept();
                 ++sweeps.n;
-                if (logged) plog.sweep(ply + 1, own.stm, fwd, std::format("{}/{}", de, de + 1), scanned, losses, wins, seconds_since(ts));
+                if (logged) plog.sweep(ply + 1, own.stm, fwd, R.halved || de == 0 ? std::format("{}/{}", de, de + 1) : std::format("{}-{}/{}-{}", de - 1, de, de, de + 1),
+                                       scanned, losses, wins, seconds_since(ts));
                 return true;
         };
 
@@ -2068,7 +2086,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         std::size_t const k = std::size_t(t.k);
                         bool const loss_phase = !sym || t.stm == 0, win_phase = !sym || t.stm == 1;
                         if (loss_phase && sweeps.pending[k]) best = std::min(best, sweeps.ply + (sweeps.ply + t.stm) % 2);
-                        for (auto at = counts[k].lower_bound(loss(std::max(R.halved ? sweeps.ply - 1 : sweeps.ply / 2, 0))); at != counts[k].end(); ++at) {
+                        for (auto at = counts[k].lower_bound(loss(std::max(sweeps.ply - 1, 0))); at != counts[k].end(); ++at) {
                                 bool const wins = is_win(at->first);
                                 if (!(wins ? win_phase : loss_phase)) continue;
                                 int const ply = turn(t.stm, wins, plies(at->first));
@@ -2083,7 +2101,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 int const stm = ply % 2;
                 // the window that has every depth of this sweep, the wins it marks too: by way of the waiting lists before it
                 if (int const top = R.rank(loss_depth(stm, ply) + 1); !window.has(top)) {
-                        int const low = std::min(R.rank(loss_depth(stm, ply)), R.rank(win_depth(stm, ply))), to = (low - 1) / window.step;
+                        int const low = std::min(R.rank(loss_depth(stm, ply) - extra), R.rank(win_depth(stm, ply) - extra)), to = (low - 1) / window.step;
                         while (window.n < to) go_to(windows.waiting.empty() ? to : std::min(to, windows.waiting.begin()->first));
                         continue;                                       // the lists may have shown that there is nothing to do
                 }
