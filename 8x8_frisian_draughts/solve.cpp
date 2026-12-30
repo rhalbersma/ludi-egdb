@@ -23,11 +23,13 @@
 #include <chrono>
 #include <mutex>
 #include <thread>
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <unistd.h>
 using u32 = std::uint32_t; using u64 = std::uint64_t;
 constexpr u32 OO = 1u << 28;
 u32 cap(u64 x) { return x >= OO ? OO - 1 : u32(x); }
-struct Val { u32 pn, dn; bool taint = false; };
+struct Val { u32 pn, dn; bool taint = false; int plies = 0; };      // plies: of a win, at most so many to the end
 Val const WON{ 0, OO }, LOST{ OO, 0 }, LOST_PATH{ OO, 0, true };
 struct Hk { u64 a, b; };
 u64 mixer(u64 h) { h ^= h >> 32; h *= 0xd6e8feb86659fd93ull; h ^= h >> 32; h *= 0xd6e8feb86659fd93ull; return h ^ (h >> 32); }
@@ -41,7 +43,8 @@ Hk key(Pos const& p)
 }
 // One word: 38 bits of the key, 5 bits of the logarithm of the work, 1 mark, 10 bits pn, 10 bits dn. A number is exact below 128 and
 // then rounded up to 64 steps an octave, so a number that reached its threshold still does when it is read back. A decided entry
-// has a zero for one number, and in the place of the other, which is infinite, ten more bits of the key.
+// has a zero for one number, and in the place of the other, which is infinite, ten more bits of the key; of a win, four, and half
+// the plies to the end, which show the check a way that comes nearer to it with every move.
 using Entry = std::atomic<u64>;
 constexpr int WAYS = 8;                                                                                       // entries per bucket: a cache line
 Entry* tt; u64 buckets; std::atomic<u64> filled{ 0 };
@@ -54,9 +57,10 @@ constexpr u64 squeeze(u32 x)
 constexpr u32 stretch(u64 c) { return c < 128 ? u32(c) : u32(64 + c % 64) << (c / 64 - 1); }
 static_assert([] { for (u32 x = 1; x < 1 << 20; x += 1 + x / 1000) if (stretch(squeeze(x)) < x || stretch(squeeze(x)) > x + x / 32 || squeeze(stretch(squeeze(x))) != squeeze(x)) return false; return true; }());
 u64 more_key(Hk k) { return 1 + (k.b & 0xFFFFF) % 1023; }
+u64 key_and_plies(Hk k, int plies) { return u64(1 + (k.b & 0xFFFFF) % 15) << 6 | u64(std::min((plies + 1) / 2, 63)); }
 u64 pack(Hk k, Val v, unsigned w)
 {
-        u64 const pn = v.pn == 0 ? 0 : v.dn == 0 ? more_key(k) : squeeze(v.pn), dn = v.pn == 0 ? more_key(k) : v.dn == 0 ? 0 : squeeze(v.dn);
+        u64 const pn = v.pn == 0 ? 0 : v.dn == 0 ? more_key(k) : squeeze(v.pn), dn = v.pn == 0 ? key_and_plies(k, v.plies) : v.dn == 0 ? 0 : squeeze(v.dn);
         return k.b >> 26 << 26 | u64(std::min(w, 31u)) << 21 | u64(v.taint) << 20 | dn << 10 | pn;
 }
 unsigned work_of(u64 d) { return unsigned(d >> 21 & 31); }
@@ -64,12 +68,12 @@ bool same(u64 d, Hk k)
 {
         if ((d ^ k.b) >> 26 || !d) return false;
         u64 const pn = d & 1023, dn = d >> 10 & 1023;
-        return pn && dn ? true : (pn | dn) == more_key(k);
+        return pn && dn ? true : pn ? pn == more_key(k) : dn >> 6 == key_and_plies(k, 0) >> 6;
 }
 Val unpack(u64 d)
 {
         u64 const pn = d & 1023, dn = d >> 10 & 1023;
-        return { !pn ? 0 : !dn ? OO : stretch(pn), !dn ? 0 : !pn ? OO : stretch(dn), (d >> 20 & 1) != 0 };
+        return { !pn ? 0 : !dn ? OO : stretch(pn), !dn ? 0 : !pn ? OO : stretch(dn), (d >> 20 & 1) != 0, pn ? 0 : int(dn & 63) * 2 };
 }
 Entry* bucket(Hk k) { return tt + u64((static_cast<unsigned __int128>(k.a) * buckets) >> 64) * WAYS; }
 bool look_up(Hk k, Val& v)
@@ -111,6 +115,8 @@ bool won_by_attacker(Pos const& p)
         u64 const w = u64(block_bits(p.m[0], 0)), b = u64(block_bits(p.m[1], 0));
         return (p.stm == 0 ? wl::wins(w, b) : wl::wins(wl::turned(b), wl::turned(w))) == (p.stm == attacker);
 }
+// of a position in the databases that is won
+int plies_of(Pos const& p) { return one_bit ? 0 : int(shown_plies(plies(probe(p)))); }
 struct Child { Pos p; Hk k; Val v; bool fixed; };
 
 struct Thread {
@@ -135,7 +141,7 @@ struct Thread {
                 if (gone(p)) { c.v = ended_for_attacker(p) ? WON : LOST; c.fixed = true; return; }
                 if (int(p.occ().size()) <= n_db) {
                         ++hits;
-                        c.v = won_by_attacker(p) ? WON : LOST; c.fixed = true; return;
+                        c.v = won_by_attacker(p) ? WON : LOST; if (c.v.pn == 0) c.v.plies = plies_of(p); c.fixed = true; return;
                 }
                 for (Hk const& k : path) if (k.a == c.k.a && k.b == c.k.b) { c.v = LOST_PATH; c.fixed = true; return; }
                 if (look_up(c.k, c.v)) return;
@@ -169,6 +175,7 @@ struct Thread {
                         u32 const d = open ? OO : SUM ? cap(delta) : undecided ? cap(u64(delta_max) + u64(undecided - 1)) : 0;
                         r = any ? Val{ best, d } : Val{ d, best };
                         if (r.dn == 0) r.taint = any ? taint : !clean_choice; else r.taint = false;
+                        if (r.pn == 0) { r.plies = any ? 1 << 20 : 0; for (auto const& c : cs) if (c.v.pn == 0) r.plies = 1 + (any ? std::min(r.plies - 1, c.v.plies) : std::max(r.plies - 1, c.v.plies)); }
                         if (r.pn >= tp || r.dn >= td || r.pn == 0 || r.dn == 0 || stop.load(std::memory_order_relaxed)) break;
                         // the child to search: the least phi, a busy one counted as more
                         int at = -1; double least = 1e30; u32 second = OO;
@@ -196,12 +203,13 @@ struct Thread {
 
 // The check of a proof: every move of the defender, and of the attacker one that wins. The positions are gathered first, each once,
 // and then settled from the ends back, as in a database: a position counts as won only by way of positions settled before it, so
-// nothing rests on a circle. Where that leaves some unsettled, the attacker's other proven moves are gathered too.
+// nothing rests on a circle. The move is the one with the shortest win by the table, so circles are rare. Where they leave some
+// unsettled, the attacker's other proven moves are gathered too, for a part of those at a time.
 // The last one gathered is looked at first, so few are open at a time. Of a settled one only its hash and its depth are kept.
 struct Walk {
         static constexpr u32 none = ~u32(0);
         struct Ref { u32 x = none, gen = 0; };                          // a node, unless it has been settled and its place used again
-        struct Node { Pos p; u32 parents = none, left = 0, gen = 0; int deepest = 0; bool all = false, live = false; };
+        struct Node { Pos p; u32 parents = none, left = 0, gen = 0; int deepest = 0; bool all = false, live = false, looked = false; };
         struct Edge { Ref parent; u32 next; };
         std::vector<Node> node; std::vector<Edge> edge; std::vector<u32> free_nodes, free_edges; std::vector<Ref> todo; std::unordered_map<u64, u32> at;
         // the settled: 54 bits of the hash, of which the place tells the other ten, and ten bits of depth, plus one
@@ -219,7 +227,7 @@ struct Walk {
         static int told(Pos const& c)
         {
                 if (gone(c)) return ended_for_attacker(c) ? 0 : -1;
-                if (int(c.occ().size()) <= n_db) return !won_by_attacker(c) ? -1 : one_bit ? 0 : int(shown_plies(plies(probe(c))));
+                if (int(c.occ().size()) <= n_db) return !won_by_attacker(c) ? -1 : plies_of(c);
                 return ludi_moves::moves(c).empty() ? (ended_for_attacker(c) ? 0 : -1) : -2;
         }
         static std::vector<Pos> children(Pos const& p)
@@ -227,7 +235,7 @@ struct Walk {
                 std::vector<Pos> cs; for (auto const& m : ludi_moves::moves(p)) if (std::ranges::find(cs, m.next) == cs.end()) cs.push_back(m.next);
                 return cs;
         }
-        static bool proven(Pos const& c) { Val v; return look_up(key(c), v) && v.pn == 0; }
+        static int proven(Pos const& c) { Val v; return look_up(key(c), v) && v.pn == 0 ? v.plies : -1; }       // the plies the table tells, or -1
         static u64 id(Pos const& p) { Hk const k = key(p); return k.a ^ (k.b * 0x9E3779B97F4A7C15ull); }
 
         bool open(Ref r) const { return node[r.x].live && node[r.x].gen == r.gen; }
@@ -239,7 +247,6 @@ struct Walk {
                 if (free_nodes.empty()) { x = u32(node.size()); node.emplace_back(); } else { x = free_nodes.back(); free_nodes.pop_back(); }
                 u32 const gen = node[x].gen + 1;
                 node[x] = { .p = p, .gen = gen, .live = true };
-                todo.push_back({ x, gen });
                 return it->second = x;
         }
         void settle(u32 first, int first_depth)
@@ -265,7 +272,8 @@ struct Walk {
         // x to the position c, which is open
         void link(u32 x, Pos const& c)
         {
-                u32 const k = enter(c); Edge const e{ { x, node[x].gen }, node[k].parents };
+                u32 const k = enter(c); if (!node[k].looked) todo.push_back({ k, node[k].gen });      // not left waiting below others: what rests on it would pile up
+                Edge const e{ { x, node[x].gen }, node[k].parents };
                 if (free_edges.empty()) { node[k].parents = u32(edge.size()); edge.push_back(e); }
                 else { node[k].parents = free_edges.back(); free_edges.pop_back(); edge[node[k].parents] = e; }
         }
@@ -273,7 +281,7 @@ struct Walk {
         void look_at(Ref r, bool all, Thread& t)
         {
                 u32 const x = r.x;
-                Pos p; { std::lock_guard const l(door); if (!open(r)) return; p = node[x].p; }
+                Pos p; { std::lock_guard const l(door); if (!open(r) || std::exchange(node[x].looked, true)) return; p = node[x].p; }
                 auto const cs = children(p); std::vector<int> told_of; for (auto const& c : cs) told_of.push_back(told(c));
                 if (p.stm != attacker) {
                         std::lock_guard const l(door);
@@ -294,29 +302,29 @@ struct Walk {
                         return best >= 0;
                 };
                 { std::lock_guard const l(door); if (!open(r) || known()) return; }
-                std::vector<Pos> won;
+                std::vector<std::pair<int, Pos>> won;
                 for (int round = 0; round < 3 && won.empty(); ++round) {
-                        for (std::size_t i = 0; i < cs.size(); ++i) if (told_of[i] == -2 && proven(cs[i])) won.push_back(cs[i]);
+                        for (std::size_t i = 0; i < cs.size(); ++i) if (int const d = told_of[i] == -2 ? proven(cs[i]) : -1; d >= 0) won.emplace_back(d, cs[i]);
                         if (!won.empty()) break;
                         { std::lock_guard const l(door); ++researched; }
                         t.path.clear();
-                        if (round == 0) t.again(p, key(p)); else for (std::size_t i = 0; i < cs.size(); ++i) if (told_of[i] == -2 && t.search(cs[i], key(cs[i]), OO, OO).pn == 0) { won.push_back(cs[i]); break; }
+                        if (round == 0) t.again(p, key(p)); else for (std::size_t i = 0; i < cs.size(); ++i) if (told_of[i] == -2) if (Val const v = t.search(cs[i], key(cs[i]), OO, OO); v.pn == 0) { won.emplace_back(v.plies, cs[i]); break; }
                 }
                 std::lock_guard const l(door);
                 if (!open(r) || known()) return;
                 if (won.empty()) { bad = "not proven again: " + fen_of(p); return; }
-                if (!all) won.resize(1);
-                for (auto const& c : won) link(x, c);
+                if (!all) std::swap(won.front(), *std::ranges::min_element(won, {}, &std::pair<int, Pos>::first)), won.resize(1);
+                for (auto const& c : won) link(x, c.second);
         }
         // the plies to the end along this proof; -1: not shown, and why in bad
         u64 root_id = 0;
         int go(Pos const& root, int T)
         {
-                root_id = id(root); enter(root); auto const t0 = std::chrono::steady_clock::now(); double next = 60;
+                root_id = id(root); todo.push_back({ enter(root), 1 }); auto const t0 = std::chrono::steady_clock::now(); double next = 60;
                 for (bool all = false;; all = true) {
                         if (all) {
                                 std::size_t n = 0;
-                                for (u32 x = 0; x < node.size(); ++x) if (node[x].live && node[x].p.stm == attacker && !node[x].all) { node[x].all = true; todo.push_back({ x, node[x].gen }); ++n; }
+                                for (u32 x = 0; x < node.size() && n < 100'000; ++x) if (node[x].live && node[x].p.stm == attacker && !node[x].all) { node[x].all = true; node[x].looked = false; todo.push_back({ x, node[x].gen }); ++n; }
                                 std::printf("   check: %zu positions rest on a circle so far, all moves of %zu\n", at.size(), n); std::fflush(stdout);
                                 if (n == 0) { bad = "a circle"; return -1; }
                         }
@@ -353,8 +361,13 @@ int main(int argc, char** argv)
         attacker = std::atoi(argv[3]);
         u64 const mib = std::strtoull(argv[4], nullptr, 10); buckets = (mib << 20) / (WAYS * sizeof(Entry));
         u64 const bytes = buckets * WAYS * sizeof(Entry);
-        tt = static_cast<Entry*>(mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
+        // TABLE: a file in /dev/shm, which the next run goes on with
+        char const* const file = std::getenv("TABLE"); int const fd = file ? ::open(file, O_RDWR | O_CREAT, 0644) : -1;
+        if (file && (fd < 0 || ftruncate(fd, off_t(bytes)) != 0)) { std::perror(file); return 2; }
+        tt = static_cast<Entry*>(mmap(nullptr, bytes, PROT_READ | PROT_WRITE, file ? MAP_SHARED : MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, fd, 0));
+        if (tt == MAP_FAILED) { std::perror("the table"); return 2; }
         madvise(tt, bytes, MADV_HUGEPAGE);
+        if (file) { for (u64 i = 0; i < buckets * WAYS; ++i) filled += tt[i].load(std::memory_order_relaxed) != 0; std::printf("table %s: %lu entries\n", file, filled.load()); std::fflush(stdout); }
         int const T = std::atoi(argv[5]);
         std::vector<double> rounds; for (char* p = argv[6]; ; ++p) { rounds.push_back(std::strtod(p, &p)); if (*p != ',') break; }
         std::vector<bool> settled(std::size_t(std::max(argc, 8)));
@@ -378,7 +391,7 @@ int main(int argc, char** argv)
                 if (v.pn == 0) {
                         stop = false; for (auto& b : busy) b = 0;
                         Walk w; auto const t2 = std::chrono::steady_clock::now(); int const d = w.go(root, T);
-                        if (d < 0) { std::printf("WON by the search, the check failed: %s; %lu positions, %lu searched again\n", w.bad.c_str(), w.positions(), w.researched); std::fflush(stdout); settled[std::size_t(arg)] = true; continue; }
+                        if (d < 0) { std::printf("WON by the search, the check failed: %s; %lu positions, %lu searched again\n", w.bad.c_str(), w.positions(), w.researched); std::fflush(stdout); continue; }
                         std::printf("PROVEN; walked: %lu positions, %lu leaves in the databases, %lu searched again, at most %d plies, %.0f s\n", w.positions(), w.leaves, w.researched, d, std::chrono::duration<double>(std::chrono::steady_clock::now() - t2).count()); std::fflush(stdout);
                         settled[std::size_t(arg)] = true; continue;
                 }
