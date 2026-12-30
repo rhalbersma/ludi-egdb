@@ -23,6 +23,8 @@
 #include <chrono>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
+#include <functional>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -121,6 +123,27 @@ struct Child { Pos p; Hk k; Val v; bool fixed; };
 
 struct Thread {
         std::vector<Hk> path; u64 mine = 0; unsigned id = 0;
+        // alone: a search that takes only the wins from the table. The rest may rest on a repetition in another line, so it keeps its own
+        bool alone = false; std::unordered_map<u64, Val> notes;
+        // settled: of the wins only those too that this tells (the plies, or -1). limit: gives up after so many nodes
+        std::function<int(Hk)> settled; u64 limit = ~u64(0);
+        bool find(Hk k, Val& v) const
+        {
+                if (settled) {
+                        if (int const d = settled(k); d >= 0) { v = WON; v.plies = d; return true; }
+                        if (auto const n = notes.find(k.a); n != notes.end()) { v = n->second; return true; }
+                        return false;
+                }
+                if (Val t; look_up(k, t) && (!alone || t.pn == 0)) { v = t; return true; }
+                if (auto const n = alone ? notes.find(k.a) : notes.end(); n != notes.end()) { v = n->second; return true; }
+                return false;
+        }
+        Val search_from(Pos const& p, std::function<int(Hk)> told, u64 most)
+        {
+                path.clear(); notes.clear(); settled = std::move(told); limit = mine + most; Val const v = search(p, key(p), OO, OO);
+                settled = nullptr; limit = ~u64(0); notes.clear(); return v;
+        }
+        Val search_alone(Pos const& p) { path.clear(); notes.clear(); alone = true; Val const v = search(p, key(p), OO, OO); alone = false; notes.clear(); return v; }
         static int material(Pos const& p, int s) { return 2 * int(p.m[s].size()) + KING * int(p.k[s].size()); }
         Val leaf(Pos const& p, std::vector<Move> const& ms)
         {
@@ -144,7 +167,7 @@ struct Thread {
                         c.v = won_by_attacker(p) ? WON : LOST; if (c.v.pn == 0) c.v.plies = plies_of(p); c.fixed = true; return;
                 }
                 for (Hk const& k : path) if (k.a == c.k.a && k.b == c.k.b) { c.v = LOST_PATH; c.fixed = true; return; }
-                if (look_up(c.k, c.v)) return;
+                if (find(c.k, c.v)) return;
                 auto const ms = ludi_moves::moves(p);
                 if (ms.empty()) { c.v = ended_for_attacker(p) ? WON : LOST; c.fixed = true; return; }
                 c.v = leaf(p, ms);
@@ -165,7 +188,7 @@ struct Thread {
                         // phi: what one child has to reach, delta: what all have to
                         u32 best = OO, delta_max = 0; u64 delta = 0; int open = 0, undecided = 0; bool taint = false, clean_choice = false;
                         for (auto& c : cs) {
-                                if (!c.fixed && !first) { Val v; if (look_up(c.k, v)) c.v = v; }
+                                if (!c.fixed && !first) { Val v; if (find(c.k, v)) c.v = v; }
                                 u32 const phi = any ? c.v.pn : c.v.dn, dl = any ? c.v.dn : c.v.pn;
                                 best = std::min(best, phi);
                                 if (dl == OO) ++open; else if (dl) { delta += dl; delta_max = std::max(delta_max, dl); ++undecided; }
@@ -176,7 +199,7 @@ struct Thread {
                         r = any ? Val{ best, d } : Val{ d, best };
                         if (r.dn == 0) r.taint = any ? taint : !clean_choice; else r.taint = false;
                         if (r.pn == 0) { r.plies = any ? 1 << 20 : 0; for (auto const& c : cs) if (c.v.pn == 0) r.plies = 1 + (any ? std::min(r.plies - 1, c.v.plies) : std::max(r.plies - 1, c.v.plies)); }
-                        if (r.pn >= tp || r.dn >= td || r.pn == 0 || r.dn == 0 || stop.load(std::memory_order_relaxed)) break;
+                        if (r.pn >= tp || r.dn >= td || r.pn == 0 || r.dn == 0 || mine > limit || stop.load(std::memory_order_relaxed)) break;
                         // the child to search: the least phi, a busy one counted as more
                         int at = -1; double least = 1e30; u32 second = OO;
                         for (int i = 0; i < int(cs.size()); ++i) {
@@ -194,7 +217,7 @@ struct Thread {
                         c.v = search(c.p, c.k, any ? np : nd, any ? nd : np);
                 }
                 path.pop_back(); --b;
-                keep(k, r, mine - before + 1);
+                if (settled || (alone && r.pn != 0)) notes[k.a] = r; else keep(k, r, mine - before + 1);
                 return r;
         }
 };
@@ -220,8 +243,13 @@ struct Walk {
         ~Walk() { munmap(settled, room * 8); }
         u64 positions() const { return n_settled + at.size(); }
 
-        u64& place(u64 h) const { for (u64 i = h >> (64 - room_bits);; i = (i + 1) & (room - 1)) if (settled[i] == 0 || settled[i] >> 10 == (h & (~u64(0) >> 10))) return settled[i]; }
-        int depth_of(Pos const& p) const { return int(place(id(p)) & 1023) - 1; }        // -1: not settled
+        std::atomic_ref<u64> place(u64 h) const        // (read beside the one that writes)
+        {
+                for (u64 i = h >> (64 - room_bits);; i = (i + 1) & (room - 1))
+                        if (u64 const x = std::atomic_ref(settled[i]).load(std::memory_order_relaxed); x == 0 || x >> 10 == (h & (~u64(0) >> 10))) return std::atomic_ref(settled[i]);
+        }
+        int depth_of(Hk k) const { return int(place(id(k)) & 1023) - 1; }        // -1: not settled
+        int depth_of(Pos const& p) const { return depth_of(key(p)); }
 
         // the plies to the end where the game or the databases tell; -1: not won there, -2: they do not tell
         static int told(Pos const& c)
@@ -236,7 +264,8 @@ struct Walk {
                 return cs;
         }
         static int proven(Pos const& c) { Val v; return look_up(key(c), v) && v.pn == 0 ? v.plies : -1; }       // the plies the table tells, or -1
-        static u64 id(Pos const& p) { Hk const k = key(p); return k.a ^ (k.b * 0x9E3779B97F4A7C15ull); }
+        static u64 id(Hk k) { return k.a ^ (k.b * 0x9E3779B97F4A7C15ull); }
+        static u64 id(Pos const& p) { return id(key(p)); }
 
         bool open(Ref r) const { return node[r.x].live && node[r.x].gen == r.gen; }
         u32 enter(Pos const& p)
@@ -268,6 +297,31 @@ struct Walk {
                                 if (n.p.stm == attacker) now.emplace_back(up.parent.x, depth + 1); else if (--n.left == 0) now.emplace_back(up.parent.x, n.deepest);
                         }
                 }
+        }
+        // The wins that the table knows of the open positions lead only to each other. So the attacker's ones are searched again, some at
+        // a time, with no other wins than the settled ones to rest on, with ever more nodes. Whether any was settled
+        bool break_circles(int T)
+        {
+                for (u64 most = 1000; most <= 100'000'000; most *= 10) {
+                        std::vector<Ref> open_ones; for (u32 x = 0; x < node.size(); ++x) if (node[x].live && node[x].p.stm == attacker) open_ones.push_back({ x, node[x].gen });
+                        // those with the fewest pieces first: the others mostly rest on them
+                        std::ranges::stable_sort(open_ones, {}, [&](Ref r) { return node[r.x].p.occ().size(); });
+                        std::size_t const n = std::min<std::size_t>(open_ones.size(), 100'000'000 / most);
+                        std::atomic<std::size_t> next{ 0 }, found{ 0 }; std::vector<std::thread> ts;
+                        for (int me = 0; me < T; ++me) ts.emplace_back([&, me] {
+                                Thread t; t.id = unsigned(me);
+                                for (std::size_t i; (i = next++) < n;) {
+                                        Pos p; { std::lock_guard const l(door); if (!open(open_ones[i])) continue; p = node[open_ones[i].x].p; }
+                                        Val const v = t.search_from(p, [&](Hk k) { return depth_of(k); }, most);
+                                        std::lock_guard const l(door);
+                                        if (v.pn == 0 && open(open_ones[i])) { ++found; settle(open_ones[i].x, v.plies); }
+                                }
+                        });
+                        for (auto& t : ts) t.join();
+                        std::printf("   check: circles: %zu of %zu searched from the settled ones with %lu nodes each were won; %zu still open\n", found.load(), n, most, at.size()); std::fflush(stdout);
+                        if (found != 0) return true;
+                }
+                return false;
         }
         // x to the position c, which is open
         void link(u32 x, Pos const& c)
@@ -308,7 +362,7 @@ struct Walk {
                         if (!won.empty()) break;
                         { std::lock_guard const l(door); ++researched; }
                         t.path.clear();
-                        if (round == 0) t.again(p, key(p)); else for (std::size_t i = 0; i < cs.size(); ++i) if (told_of[i] == -2) if (Val const v = t.search(cs[i], key(cs[i]), OO, OO); v.pn == 0) { won.emplace_back(v.plies, cs[i]); break; }
+                        if (round == 0) t.again(p, key(p)); else if (round == 1) t.search_alone(p); else for (std::size_t i = 0; i < cs.size(); ++i) if (told_of[i] == -2) if (Val const v = t.search_alone(cs[i]); v.pn == 0) { won.emplace_back(v.plies, cs[i]); break; }
                 }
                 std::lock_guard const l(door);
                 if (!open(r) || known()) return;
@@ -326,7 +380,9 @@ struct Walk {
                                 std::size_t n = 0;
                                 for (u32 x = 0; x < node.size() && n < 100'000; ++x) if (node[x].live && node[x].p.stm == attacker && !node[x].all) { node[x].all = true; node[x].looked = false; todo.push_back({ x, node[x].gen }); ++n; }
                                 std::printf("   check: %zu positions rest on a circle so far, all moves of %zu\n", at.size(), n); std::fflush(stdout);
-                                if (n == 0) { bad = "a circle"; return -1; }
+                                if (n == 0 && !break_circles(T)) { bad = "a circle"; return -1; }
+                                if (!bad.empty()) return -1;
+                                if (root_depth >= 0) return root_depth;
                         }
                         std::atomic<int> working{ 0 }; std::vector<std::thread> ts;
                         for (int me = 0; me < T; ++me) ts.emplace_back([&, me] {
