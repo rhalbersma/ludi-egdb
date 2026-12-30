@@ -52,7 +52,7 @@ void init_cc()
 
 // ---------------------------------------------------------------- metric and style
 
-enum class Metric { dtm, dtc, dtz };
+enum class Metric { dtm, dtc, dtz, wdl };                        // wdl: outcomes only
 Metric g_metric = Metric::dtm;
 [[maybe_unused]] bool g_waves = false;                                   // thompson86's 1996 pass style (masked late)
 
@@ -93,6 +93,7 @@ bool parse_metric(std::string const& s)
         if (s == "dtm") g_metric = Metric::dtm;
         else if (s == "dtc") g_metric = Metric::dtc;
         else if (s == "dtz") g_metric = Metric::dtz;
+        else if (s == "wdl") g_metric = Metric::wdl;
         else return false;
         return true;
 }
@@ -106,6 +107,7 @@ bool goal_move(Pos const& p, Move const& mv)
 {
         switch (g_metric) {
         case Metric::dtm: return false;
+        case Metric::wdl:                                               // a move out: only the outcome counts
         case Metric::dtc: return is_capture(mv) || is_promotion(p, mv);
         case Metric::dtz: return is_capture(mv) || is_man_move(p, mv);
         }
@@ -427,7 +429,7 @@ struct MatIndex {
 
 char const* metric_name()
 {
-        return g_metric == Metric::dtm ? "dtm" : g_metric == Metric::dtc ? "dtc" : "dtz";
+        return g_metric == Metric::dtm ? "dtm" : g_metric == Metric::dtc ? "dtc" : g_metric == Metric::dtz ? "dtz" : "wdl";
 }
 // ---------------------------------------------------------------- the index of every material, memoised
 

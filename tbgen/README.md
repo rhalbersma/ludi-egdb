@@ -298,9 +298,9 @@ The loop:
 | A sweep of one side acts on | what is new | plies p − 1 and p | plies p − 1 and p | the losses of one ply, the wins of one |
 | A step of a cell's byte | none | 1 ply | 1 ply | 2 plies |
 | A window of 125 depths | none | 125 plies | 125 plies | 250 plies |
-| Bits per position in the table | 2 | 8 | 8 | 8 |
+| Bits per position in the table | 3 | 8 | 8 | 8 |
 | Written | outcome | outcome and depth | outcome and depth | outcome and depth |
-| In this program | not now (see below) | yes | yes | yes |
+| Program | `wdl.hpp` | `solve_group_signed` | `solve_group_signed` | `solve_group_signed` |
 
 **Why the order matters.** The first loss that reaches a position gives it its depth. If a loss in 9 were passed on before a loss
 in 5, a win in 6 would be stored as a win in 10. Without depths a win is a win, whichever loss proved it, so WDL may use every
@@ -324,32 +324,56 @@ A cursed win (C) and a blessed loss (B) are draws under the rule. The order is L
 The number of plies is that of the sweep. WDLK needs no counter in a cell, but it does need the order of the plies up to 2K. In
 Frisian only two kings against one has a limit, so a WDL build would need depths there and nowhere else.
 
-### The two bits of WDL
+### The three bits of WDL
 
-| code | meaning during the build | at the end |
-|---|---|---|
-| `U` | unknown; every move out, if any, loses | a draw |
-| `D` | at least a draw: a move out draws. It can still be won by a move inside, but never lost | a draw |
-| `W` | won | won |
-| `L` | lost | lost |
+WDL is the DTC stripped of its distances. In pass 0 its losses in 0 and in 1 become one loss, and its wins in 0 and in 1 one win.
+What is left of the value line of the other metrics fits a signed number of three bits:
 
-* `D` cannot be folded into `U`: a candidate would have to look up its moves out again at every check, and a position with a move
-  out that draws would be called lost without it.
-* A position with a capture has only moves out, so pass 0 decides it. If it draws it is a `D` too, though it can no longer be won: a loss
-  that reaches a `D` has to test for a capture first, as the move just taken back was not legal then. In the bytes of the other metrics
-  these two have codes of their own (`+1` and `-128`), in two bits there is no room for that.
-* All four codes are taken, so nothing in the cell says that a result is new. The loop needs a queue of new results or
-  passes over the whole table. With a third bit (`wdl3` below) the cell says it.
-
-Both have been written and measured, in the program before it moved to Ludi-dctl. All materials to 7 pieces, 6x6, the passes only:
-
-| | international | checkers | positions checked |
+| value | meaning | its turn in a pass | in the bytes of the DTC |
 |---|---|---|---|
-| `wdl3`: 3 bits, new results marked in the cell | 23.6 s | 34.2 s | 62 M and 109 M |
-| `wdl2`: 2 bits, forward passes and then a queue | 52.6 s | 61.2 s | 131 M and 223 M |
+| −4 | drawn, certain: every move is out, and the best of them draws | | −128 |
+| −3 | lost | | a loss of an earlier ply |
+| −2 | lost, new | its predecessors at −1, 0 and +1 become +2; it becomes −3 | a loss of this ply |
+| −1 | candidate | lost if every move inside leads to a +3: −3, and its predecessors told at once; else 0 | −1 |
+| 0 | unknown | looked at like a candidate in a forward pass | 0 |
+| +1 | at least a draw: a move out draws. A move inside may still win it | | +1 |
+| +2 | won, new | its predecessors at 0 become −1, unless the next pass is a forward one; it becomes +3 | a win of this ply |
+| +3 | won | | a win of an earlier ply |
 
-(Those cells were bytes, or half bytes; a table of really 2 or 3 bits per cell has not been measured.)
+At the end −3 is a loss, +3 a win and the rest a draw.
 
+* **The passes are those of the DTC**, White and Black in turn, with "what is new" for "the plies p − 1 and p". Only the start differs: the DTC
+  has White's losses in 0 in its first pass and those in 1 in its third, WDL has both in the first. After that White is a turn ahead.
+* **Forward or backward** is chosen by the counts, as in the others: forward if the other side has fewer than two open positions per new win.
+* **A candidate counts only +3.** With +2 as well some losses would be found a pass earlier, but which would depend on the order of the
+  cells and on the threads. Now every pass finds the same in every run. (With one table, of a one-sided material, the number of positions
+  looked at can differ by a few: some are won by another thread just before their turn.)
+* **21 cells in a word of 64 bits**, so a cell changes in one atomic step. The cells with work have the middle bit set and are not +3.
+
+```
+tbgen build <dir> wp bp wm bm wdl [threads=N] [mem=MB]
+```
+
+It writes `wdl/<name>.wdl`, byte for byte the file of a dtm build, and the dependency file `depw/<name>.depw`, and reads nothing but
+dependency files. Not there yet: checkpoints, a ver, and a try with `configure` and the Snakefile. It refuses Frisian draughts, whose two
+kings against one need depths. Writing the files takes more memory than solving: RePair needs about two bytes per position of a side.
+
+One material of 8x8 Russian giveaway (`05-02-03-01-01`, 18.5 M positions), one thread:
+
+| | DTM | DTC | WDL |
+|---|---|---|---|
+| passes after pass 0 | about 48 | 28 | 26 |
+| time after pass 0 | 4.2 s | 2.1 s | 2.1 s |
+| bits per position | 8 | 8 | 3.05 |
+
+Checked against the `.wdl` files of the dtm, all the same: 6x6 international draughts and checkers up to 6 pieces, 82 materials each, and
+8x8 Russian giveaway up to 5 pieces, 45 materials. The times for all of them, one thread, on a machine busy with other work:
+
+| | solving: dtm | wdl | with the files written: dtm | wdl |
+|---|---|---|---|---|
+| international 6x6 | 23.0 s | 16.5 s | 42.9 s | 29.6 s |
+| checkers 6x6 | 13.7 s | 8.1 s | 30.6 s | 15.7 s |
+| Russian giveaway 8x8 | 71.8 s | 48.7 s | 112.4 s | 75.3 s |
 ## The generic engine (the default)
 
 ```
