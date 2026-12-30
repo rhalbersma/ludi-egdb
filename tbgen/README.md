@@ -322,7 +322,7 @@ A cursed win (C) and a blessed loss (B) are draws under the rule. The order is L
 | The order of the loop | by ply up to 2K, then any | by ply | by ply; the empty plies before 1,000 are skipped |
 
 The number of plies is that of the sweep. WDLK needs no counter in a cell, but it does need the order of the plies up to 2K. In
-Frisian only two kings against one has a limit, so a WDL build would need depths there and nowhere else.
+Frisian only two kings against one has a limit, so a WDL build needs depths there and nowhere else.
 
 ### The three bits of WDL
 
@@ -358,7 +358,7 @@ tbgen build <dir> wp bp wm bm wdl [threads=N] [mem=MB]
 
 It writes `wdl/<name>.wdl`, byte for byte the file of a dtm build, and the dependency file `depw/<name>.depw`, and reads nothing but
 dependency files. It stops and resumes, and solves in parts (`tempi`, `configuration`), as the others do. Not there yet: a ver, and a try
-with `configure` and the Snakefile. It refuses Frisian draughts, whose two kings against one need depths. Writing the files takes more
+with `configure` and the Snakefile. Of Frisian draughts see the next section. Writing the files takes more
 memory than solving: RePair needs about two bytes per position of a side.
 
 One material of 8x8 Russian giveaway (`05-02-03-01-01`, 18.5 M positions), one thread:
@@ -377,6 +377,42 @@ Checked against the `.wdl` files of the dtm, all the same: 6x6 international dra
 | international 6x6 | 23.0 s | 16.5 s | 42.9 s | 29.6 s |
 | checkers 6x6 | 13.7 s | 8.1 s | 30.6 s | 15.7 s |
 | Russian giveaway 8x8 | 71.8 s | 48.7 s | 112.4 s | 75.3 s |
+
+### The four bits of WDL under a limit on moves
+
+With cursed wins (C) and blessed losses (B), L < B < D < C < W, four bits are enough, 16 cells in a word. The line stays symmetric: L is −W and B is −C.
+
+| value | win side | value | loss side |
+|---|---|---|---|
+| +7 | W | −7 | L |
+| +6 | W, late, of the last pass | −6 | C, certain: every move is out |
+| +5 | W, new, early; in round 2 C | −5 | L, new, early; in round 2 B |
+| +4 | W, new, late; in round 2 C, new | −4 | L, new, late; in round 2 B, new |
+| +3 | at least C: a move out leads to B | −3 | B, certain: every move is out |
+| +2 | at least D | −2 | not used |
+| +1 | at least B: a move out leads to C | −1 | candidate |
+| 0 | unknown | −8 | D, certain |
+
+It is the same loop once more, in two rounds:
+
+* **Round 1** finds the wins and the losses, just as the three bits do. What pass 0 knows of C and B waits.
+* **Between them** one pass turns "at least C" and "C, certain" into new cursed wins, "B, certain" into new blessed losses, and "at least B" into
+  candidates, as their moves inside may all lose already.
+* **Round 2** finds the cursed wins and the blessed losses in the same way, with a W as good as a C for a candidate.
+
+There are two such builds:
+
+```
+tbgen build <dir> wp bp wm bm wdl         (Frisian draughts: its 7 moves)
+tbgen build <dir> wp bp wm bm wdlk        (the K-move rule)
+```
+
+* **`wdl` of Frisian draughts** counts no plies: only two kings against one has a limit, and the others get their C and B from the materials they lead to. Two
+  kings against one is taken from its dtm, which has to be in the store, with the dtm of the materials it leads to (one king against one).
+* **`wdlk`** gives the outcomes of the dtz: `wdlk/<name>.wdlk` and `depk/<name>.depk`, byte for byte those of a dtz build. A win or a loss can go beyond 2K plies in the
+  material itself, so round 1 counts: pass p acts on what is new in p − 1 plies (early) and in p (late), as the dtz does, and it ends at 2K. A win beyond that is "at
+  least C", and a loss beyond it a candidate of round 2.
+
 ## The generic engine (the default)
 
 ```

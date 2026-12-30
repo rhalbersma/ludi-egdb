@@ -52,7 +52,7 @@ void init_cc()
 
 // ---------------------------------------------------------------- metric and style
 
-enum class Metric { dtm, dtc, dtz, wdl };                        // wdl: outcomes only
+enum class Metric { dtm, dtc, dtz, wdl, wdlk };                  // outcomes only: wdl, and wdlk those of the dtz, under the K-move rule
 Metric g_metric = Metric::dtm;
 [[maybe_unused]] bool g_waves = false;                                   // thompson86's 1996 pass style (masked late)
 
@@ -85,8 +85,10 @@ bool parse_granularity(std::string const& s)
         return "?";
 }
 
+bool man_moves_end_count() { return g_metric == Metric::dtz || g_metric == Metric::wdlk; }
+
 // man moves stay inside a group only at material granularity, and not in dtz (a man move ends the count there)
-bool men_inside() { return g_granularity == Granularity::material && g_metric != Metric::dtz; }
+bool men_inside() { return g_granularity == Granularity::material && !man_moves_end_count(); }
 
 bool parse_metric(std::string const& s)
 {
@@ -94,6 +96,7 @@ bool parse_metric(std::string const& s)
         else if (s == "dtc") g_metric = Metric::dtc;
         else if (s == "dtz") g_metric = Metric::dtz;
         else if (s == "wdl") g_metric = Metric::wdl;
+        else if (s == "wdlk") g_metric = Metric::wdlk;
         else return false;
         return true;
 }
@@ -109,6 +112,7 @@ bool goal_move(Pos const& p, Move const& mv)
         case Metric::dtm: return false;
         case Metric::wdl:                                               // a move out: only the outcome counts
         case Metric::dtc: return is_capture(mv) || is_promotion(p, mv);
+        case Metric::wdlk:
         case Metric::dtz: return is_capture(mv) || is_man_move(p, mv);
         }
         return false;
@@ -429,7 +433,7 @@ struct MatIndex {
 
 char const* metric_name()
 {
-        return g_metric == Metric::dtm ? "dtm" : g_metric == Metric::dtc ? "dtc" : g_metric == Metric::dtz ? "dtz" : "wdl";
+        return g_metric == Metric::dtm ? "dtm" : g_metric == Metric::dtc ? "dtc" : g_metric == Metric::dtz ? "dtz" : g_metric == Metric::wdl ? "wdl" : "wdlk";
 }
 // ---------------------------------------------------------------- the index of every material, memoised
 
@@ -758,7 +762,7 @@ std::vector<Group> groups_of(Material c)
                 g.mi = &mi; g.distance = distance; g.white = white; g.K = K; g.count = count; g.P = count * K;
                 return g;
         };
-        if (g_granularity == Granularity::material && g_metric != Metric::dtz) {
+        if (g_granularity == Granularity::material && !man_moves_end_count()) {
                 Group g = make(-1, -1, mi.men);
                 g.all = true;
                 out.push_back(std::move(g));
