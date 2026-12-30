@@ -264,6 +264,157 @@ deeper than n − 1.
 Disk, as rule 6: the group's arrays in RAM; finished materials read through read-only memory maps of their probe
 files; each probe file written once, sequentially, under another name and then renamed.
 
+## One loop, four metrics
+
+WDL, DTZ, DTC and DTM are the same loop. They differ in what ends the count, and so in what pass 0 reads, in the order in
+which the results are passed on, and in what a cell has to remember.
+
+**Words.** A *group* is what is solved at once. A move *inside* stays in it; a move *out* leaves it (always for a capture or a
+promotion). *Marking* is passing a result on to the predecessors by a move inside.
+
+The loop:
+
+1. **Pass 0**, forward, once per position: look up every move out. This decides the positions that have only moves out, finds
+   the wins by a move out, and tells which positions have a move out that draws.
+2. **Take a loss** that is due. Its predecessors have won.
+3. **Take a win** that is due. Its undecided predecessors are candidates for a loss.
+4. **Check a candidate**: it is lost if every move inside leads to a win of the opponent. Its moves out need no second look:
+   pass 0 left it undecided, so they all lose.
+5. **Repeat** until nothing is due. What is still undecided is a draw.
+
+| | **WDL** | **DTZ** | **DTC** | **DTM** |
+|---|---|---|---|---|
+| The count ends at | there is none | a capture or a man move | a capture or a promotion | the end of the game |
+| Moves inside the group | king moves and man moves | king moves | king moves and man moves | king moves and man moves |
+| Group | a material | a total tempo of a material | a material | a material |
+| Read from finished groups | the outcome | the outcome | the outcome | the outcome, and the depth if it counts |
+| A move out to a loss in d | a win | a win in 1 | a win in 1 | a win in d + 1 |
+| All moves out, the slowest to a win in d | a loss | a loss in 1 | a loss in 1 | a loss in d + 1 |
+| When pass 0 finds results | all at once | ply 0 and 1 (and 2K + 1, below) | ply 0 and 1 | at any ply |
+| Which result is due | any, in any order | those of the current ply | those of the current ply | those of the current ply |
+| Can a win still improve? | no | no | no | yes: pass 0 finds a slow one, a move inside a faster one |
+| A new loss is | a loss | one ply after its slowest win | one ply after its slowest win | one ply after its slowest win, inside or out |
+| Parity of the plies | none | wins and losses take both | wins and losses take both | wins odd, losses even (giveaway: the other way round) |
+| A sweep of one side acts on | what is new | plies p − 1 and p | plies p − 1 and p | the losses of one ply, the wins of one |
+| A step of a cell's byte | none | 1 ply | 1 ply | 2 plies |
+| A window of 125 depths | none | 125 plies | 125 plies | 250 plies |
+| Bits per position in the table | 3 | 8 | 8 | 8 |
+| Written | outcome | outcome and depth | outcome and depth | outcome and depth |
+| Program | `wdl.hpp` | `solve_group_signed` | `solve_group_signed` | `solve_group_signed` |
+
+**Why the order matters.** The first loss that reaches a position gives it its depth. If a loss in 9 were passed on before a loss
+in 5, a win in 6 would be stored as a win in 10. Without depths a win is a win, whichever loss proved it, so WDL may use every
+result as soon as it is there.
+
+**Why DTM is the hard one.** Only there does a move out bring a depth along. So a win of pass 0 need not be the fastest (the
+engine replaces it when a move inside does better), a result can lie beyond the window (it goes to a waiting list), and the
+finished materials must be kept with their depths. For the other three their outcomes are enough.
+
+### The K-move rule, and the 7 moves of Frisian
+
+A cursed win (C) and a blessed loss (B) are draws under the rule. The order is L < B < D < C < W in every metric.
+
+| | **WDLK** | **DTZK** | **DTM of Frisian** |
+|---|---|---|---|
+| Where C and B begin | in every group: after 2K plies | in every group: after 2K plies | in two kings against one: a win after 13 plies, a loss after 14 |
+| A move out to a B, a C | C or B, due from ply 2K + 1 | in 2K + 1 plies | the depth it brings, which has the 1,000 already |
+| Kept apart from W and L by | the ply at which it is found | the depth itself, more than 2K | 1,000 plies added to the depth |
+| The order of the loop | by ply up to 2K, then any | by ply | by ply; the empty plies before 1,000 are skipped |
+
+The number of plies is that of the sweep. WDLK needs no counter in a cell, but it does need the order of the plies up to 2K. In
+Frisian only two kings against one has a limit, so a WDL build needs depths there and nowhere else.
+
+### The three bits of WDL
+
+WDL is the DTC stripped of its distances. In pass 0 its losses in 0 and in 1 become one loss, and its wins in 0 and in 1 one win.
+What is left of the value line of the other metrics fits a signed number of three bits:
+
+| value | meaning | its turn in a pass | in the bytes of the DTC |
+|---|---|---|---|
+| −4 | drawn, certain: every move is out, and the best of them draws | | −128 |
+| −3 | lost | | a loss of an earlier ply |
+| −2 | lost, new | its predecessors at −1, 0 and +1 become +2; it becomes −3 | a loss of this ply |
+| −1 | candidate | lost if every move inside leads to a +3: −3, and its predecessors told at once; else 0 | −1 |
+| 0 | unknown | looked at like a candidate in a forward pass | 0 |
+| +1 | at least a draw: a move out draws. A move inside may still win it | | +1 |
+| +2 | won, new | its predecessors at 0 become −1, unless the next pass is a forward one; it becomes +3 | a win of this ply |
+| +3 | won | | a win of an earlier ply |
+
+At the end −3 is a loss, +3 a win and the rest a draw.
+
+* **It is the same loop** as that of the DTM, DTC and DTZ (`solve_group_signed`), over another kind of cell: `wdl::Cells` instead of
+  `ByteCells`. A pass acts on "what is new" instead of on "the plies p − 1 and p", and there are no depths, no windows and no faster wins.
+  Only the start differs: the DTC has White's losses in 0 in its first pass and those in 1 in its third, WDL has both in the first. After
+  that White is a turn ahead.
+* **Forward or backward** is chosen by the counts, as in the others: forward if the other side has fewer than two open positions per new win.
+* **A candidate counts only +3.** With +2 as well some losses would be found a pass earlier, but which would depend on the order of the
+  cells and on the threads. Now every pass finds the same in every run. (With one table, of a one-sided material, the number of positions
+  looked at can differ by a few: some are won by another thread just before their turn.)
+* **21 cells in a word of 64 bits**, so a cell changes in one atomic step.
+
+```
+tbgen build <dir> wp bp wm bm wdl [threads=N] [mem=MB]
+```
+
+It writes `wdl/<name>.wdl`, byte for byte the file of a dtm build, and the dependency file `depw/<name>.depw`, and reads nothing but
+dependency files. It stops and resumes, and solves in parts (`tempi`, `configuration`), as the others do. Not there yet: a ver, and a try
+with `configure` and the Snakefile. Of Frisian draughts see the next section. Writing the files takes more
+memory than solving: RePair needs about two bytes per position of a side.
+
+One material of 8x8 Russian giveaway (`05-02-03-01-01`, 18.5 M positions), one thread:
+
+| | DTM | DTC | WDL |
+|---|---|---|---|
+| passes after pass 0 | about 48 | 28 | 26 |
+| time after pass 0 | 4.2 s | 2.1 s | 2.1 s |
+| bits per position | 8 | 8 | 3.05 |
+
+Checked against the `.wdl` files of the dtm, all the same: 6x6 international draughts and checkers up to 6 pieces, 82 materials each, and
+8x8 Russian giveaway up to 5 pieces, 45 materials. The times for all of them, one thread, on a machine busy with other work:
+
+| | solving: dtm | wdl | with the files written: dtm | wdl |
+|---|---|---|---|---|
+| international 6x6 | 23.0 s | 16.5 s | 42.9 s | 29.6 s |
+| checkers 6x6 | 13.7 s | 8.1 s | 30.6 s | 15.7 s |
+| Russian giveaway 8x8 | 71.8 s | 48.7 s | 112.4 s | 75.3 s |
+
+### The four bits of WDL under a limit on moves
+
+With cursed wins (C) and blessed losses (B), L < B < D < C < W, four bits are enough, 16 cells in a word. The line stays symmetric: L is −W and B is −C.
+
+| value | win side | value | loss side |
+|---|---|---|---|
+| +7 | W | −7 | L |
+| +6 | W, late, of the last pass | −6 | not used |
+| +5 | W, new, early; in round 2 C | −5 | L, new, early; in round 2 B |
+| +4 | W, new, late; in round 2 C, new | −4 | L, new, late; in round 2 B, new |
+| +3 | at least C: a move out leads to B | −3 | not used |
+| +2 | at least D | −2 | not used |
+| +1 | at least B: a move out leads to C | −1 | candidate |
+| 0 | unknown | −8 | D, certain |
+
+It is the same loop once more, in two rounds:
+
+* **Round 1** finds the wins and the losses, just as the three bits do. What pass 0 knows of C and B waits.
+* **Between them** one pass turns "at least C" into new cursed wins and "at least B" into candidates, as their moves inside may all lose already,
+  or, with a capture on the board, into new blessed losses.
+* **"At least C" and "at least B" also stand for certainly so**, without a move inside. Whoever marks such a position first looks for a capture on the board, as with a
+  slower win of the other metrics.
+* **Round 2** finds the cursed wins and the blessed losses in the same way, with a W as good as a C for a candidate.
+
+There are two such builds:
+
+```
+tbgen build <dir> wp bp wm bm wdl         (Frisian draughts: its 7 moves)
+tbgen build <dir> wp bp wm bm wdlk        (the K-move rule)
+```
+
+* **`wdl` of Frisian draughts** counts no plies: only two kings against one has a limit, and the others get their C and B from the materials they lead to. Two
+  kings against one is taken from its dtm, which has to be in the store, with the dtm of the materials it leads to (one king against one).
+* **`wdlk`** gives the outcomes of the dtz: `wdlk/<name>.wdlk` and `depk/<name>.depk`, byte for byte those of a dtz build. A win or a loss can go beyond 2K plies in the
+  material itself, so round 1 counts: pass p acts on what is new in p − 1 plies (early) and in p (late), as the dtz does, and it ends at 2K. A win beyond that is "at
+  least C", and a loss beyond it a candidate of round 2.
+
 ## The generic engine (the default)
 
 ```
@@ -271,7 +422,7 @@ tbgen build <dir> wp bp wm bm dtm [bits=8|4] [primary=depth|wdl] [material|tempi
 tbver <dir> wp bp wm bm [seq|par|threads=N]
 ```
 
-`solve_group_signed` builds `dtm` and `dtz`, over one signed byte per position, 0 unknown, positive a win and negative a loss, the
+`solve_group_signed` builds `dtm`, `dtz` and `dtc`, over one signed byte per position, 0 unknown, positive a win and negative a loss, the
 faster the further from 0, so that a step back turns a loss into a win by its sign:
 
 | byte | meaning |
@@ -296,8 +447,8 @@ window with reductions, a direction (forward or retrograde) chosen per sweep, ov
 * `dtm`: 8 bits. `dtz`: without the K-move rule only (`EGDB_K=0`). `dtc` too. (The wdl target
   waits for probe files of its own; `build` refuses it for now.)
 * `tempi` and `configuration` cut a material into finer groups (man moves become exits with their depths).
-* The older loops stay available by name as references: `cell8`, `rtb`, `frontier`, `scan` (and for dtc and dtz
-  `wdl3`, `wdl2`, `wdlz`).
+* The older loops (`cell8`, `rtb`, `frontier`, `scan`, `wdl3`, `wdl2`, `wdlz`) were references; the program no longer takes
+  those options since its move to Ludi-dctl. They are in the history, last in commit 32b3d28.
 * `EGDB_RTB_WINDOW=k` forces a small window, `EGDB_RTB_DIR=retro|forward|auto` the direction.
 * `tbprobe <dir> [FEN...|-]` (`<toolchain>-tbprobe`, a program of its own as tbver; `tbgen probe` does the same): the
   value of positions and of their moves from a store's probe files; `-` reads the FENs from stdin, one per line.
@@ -306,7 +457,7 @@ window with reductions, a direction (forward or retrograde) chosen per sweep, ov
 
 ## rtbgen's sweeps (`rtb`) and the WDL loops (`wdl3`, `wdl2`)
 
-Instead of `cell8`, the build options take (synthesis §7.6–7.8):
+What these loops did, up to commit 32b3d28; the program no longer has them. Instead of `cell8`, the build options took (synthesis §7.6–7.8):
 
 * **`rtb`** (`solve_group_rtb`, dtm, dtz and dtc, a sliding window with reductions; `EGDB_RTB_WINDOW=k` forces a small
   one for tests): rtbgen's iteration with rtbgenp's codes and names, its `PAWN_WIN` and `PAWN_DRAW` renamed
