@@ -19,7 +19,6 @@
 //   dtm   none: the count runs to the end of the game
 //   dtc   captures and promotions (a conversion into another material)
 //   dtz   captures and man moves (the zeroing moves of the K-move rule, see rule_plies)
-//   wdl   there is no count: win, draw or loss only, in two bits (wdl.hpp)
 // After a goal move only the outcome of the position it leads to counts (win in 1 ply, or loss in 1 ply; dtz: in 2K + 1 if
 // the rule makes it a draw, see goal_value).
 //
@@ -51,7 +50,7 @@
 //
 // build: g++-14 -std=c++23 -O2 -march=native -I<ludi-dctl>/include -I<ludi-geom>/include -I<ludi-tree>/include -I<xstd-bits>/include -I<xstd-ints>/include
 //        -I<xstd-misc>/include -DEGDB_WIDTH=6 -DEGDB_HEIGHT=6 tbgen/tbgen.cpp -lzstd -ltbb -o international-6x6-tbgen
-// usage: tbgen build <dir> wp bp wm bm dtm|dtc|dtz|wdl [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [auto|groups|bytes|array] [nostats] [material|tempi|configuration] [mem=MB]
+// usage: tbgen build <dir> wp bp wm bm dtm|dtc|dtz [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [auto|groups|bytes|array] [nostats] [material|tempi|configuration] [mem=MB]
 //                                                            gen of one material (the probe files of the materials its
 //                                                            moves lead into must exist): its .dtm and .wdl files; the
 //                                                            sink by the claim mem=MB (auto: the bytes if rung 0 fits,
@@ -243,7 +242,7 @@ int rule_plies() { return LONE_KING_RULE ? FAR : g_metric == Metric::dtz ? 2 * R
 bool is_late(int n) { int const k = rule_plies(); return k != 0 && n > k; }
 // the plies to show: of a cursed win those until it is there
 int shown_plies(int n) { return LONE_KING_RULE && n > FAR ? n - FAR : n; }
-bool five_outcomes() { return (exits_end_count() && g_metric != Metric::wdl) || LONE_KING_RULE; }
+bool five_outcomes() { return exits_end_count() || LONE_KING_RULE; }
 
 // The outcome of a position, plies counted from 0. For the other side it is the opposite
 using Outcome = std::int8_t;
@@ -294,12 +293,11 @@ bool stored(Material m) { return !HAS_MIRROR || !(std::tuple(m.bm, m.wm, m.bk, m
 // Nothing else: a build keeps the material in memory and writes its two probe files at the end.
 std::string probe_name(Material m) { return std::format("{:02}-{:02}-{:02}-{:02}-{:02}", m.pieces(), m.wp(), m.bp(), m.wm, m.bm); }
 // a dtz store has names of its own, so that both can be in one directory: dtz/<name>.dtz, wdlk/<name>.wdlk (the outcome under
-// the K-move rule) and depk/<name>.depk, and its logs in log/gen-dtz and log/ver-dtz. So has a dtc store: dtc, wdlc and depc. A wdl
-// store has no depths: its wdl/<name>.wdl is the very file of a dtm store, and its dependency file is depw/<name>.depw
+// the K-move rule) and depk/<name>.depk, and its logs in log/gen-dtz and log/ver-dtz. So has a dtc store: dtc, wdlc and depc
 enum FileKind { DEP, DEPTH, WDL };
 char const* file_kind(int k)
 {
-        static constexpr std::array<std::array<char const*, 3>, 4> names{ { { "dep", "dtm", "wdl" }, { "depc", "dtc", "wdlc" }, { "depk", "dtz", "wdlk" }, { "depw", "", "wdl" } } };
+        static constexpr std::array<std::array<char const*, 3>, 3> names{ { { "dep", "dtm", "wdl" }, { "depc", "dtc", "wdlc" }, { "depk", "dtz", "wdlk" } } };
         return names[std::size_t(g_metric)][std::size_t(k)];
 }
 // of the directories of a store's logs and checkpoints
@@ -2128,8 +2126,6 @@ void solve_group(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPolicy
         else solve_group_engine<eng::Bytes>(g, sink, policy, g_eng, alone);
 }
 
-#include "wdl.hpp"
-
 // ---------------------------------------------------------------- one material
 
 std::uint64_t g_mem_mb = 0;                                     // the job's memory claim in MB (0: none)
@@ -2165,13 +2161,13 @@ MemoryNeed memory_need(Material c)
         // 10 bit planes (has a move inside, every exit loses, exits lost by now, won, lost, four frontiers, candidates); the level
         // lists with pass 0's per-block entries while they are merged (8 + 4 bytes per entry, at most one per position
         // and side to move counted); the scan mode's value array; the groups' own memory (MemoryNeed::meta)
-        // the engine: the table (bits per cell) and its snapshots (compressed; an eighth of a byte per cell allowed)
+        // the engine: the table (bits per cell) and its snapshots (compressed; an eighth of a byte per cell allowed), and
+        // for 2 bits the queue of wins (it starts below 1 change in 8 cells, 8 bytes each)
         // The table is the bytes sink's planes when they are lent (ByteSink::lend: the material one group, byte cells),
         // then counted once, in sink_bytes
         bool const whole = groups.size() == 1 && groups[0].all && groups[0].P == mi.size;
         bool const lent = g_byte_sink && g_eng.bits == 8 && g_eng.ordered && whole && (!one || one_table);
-        bool const two_bits = g_metric == Metric::wdl;          // the engine's table is the sink, and there is nothing else
-        std::uint64_t const engine = two_bits ? 0 : (lent ? 0 : (T * std::uint64_t(g_eng.bits) + 7) / 8) + T / 8;
+        std::uint64_t const engine = (lent ? 0 : (T * std::uint64_t(g_eng.bits) + 7) / 8) + T / 8 + (g_eng.bits == 2 ? T : 0);
         // the probe files at the end, at least a sub-table at a time (rpvf::pair_wide): RePair's tables (96 MB) and a table of
         // 64 MB per thread, its sequence (a byte per position), the don't-care bits, the pages of the sub-table (at
         // most a byte per position). The dependency file's sub-tables come first, the same, without don't-care bits
@@ -2181,7 +2177,7 @@ MemoryNeed memory_need(Material c)
         // the materials the moves lead into) and, at rung 1, the group-order files of the material itself (read by the
         // lookups into earlier groups and by the final pass)
         std::uint64_t const inputs = input_bytes(c);
-        std::uint64_t const sink_bytes = two_bits ? std::uint64_t(sides(c)) * mi.size / 4 : (g_byte_sink ? 2 * mi.size : 4 * mi.size) / (one && g_byte_sink ? 2 : 1);   // the sides it holds
+        std::uint64_t const sink_bytes = (g_byte_sink ? 2 * mi.size : 4 * mi.size) / (one && g_byte_sink ? 2 : 1);   // the sides it holds
         m.spare = writing > engine ? writing - engine : 0;
         m.rung0 = FIXED_BYTES + m.meta(false) + inputs + sink_bytes + std::max(engine, writing);
         m.rung1 = FIXED_BYTES + m.meta(true) + inputs + 2 * T + 2 * m.positions + std::max(engine, writing);
@@ -2410,8 +2406,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         if (g_dep) g_inputs.open(c); else flatten_inputs(c, policy);
         double const t_inputs = seconds_since(ti);
         std::unique_ptr<DepthSink<std::uint16_t>> sink;
-        if (g_metric == Metric::wdl) sink = std::make_unique<twobit::Sink>(c, mi);
-        else if (g_group_files) {
+        if (g_group_files) {
                 std::string const gdir = dir + "/groups";
                 std::filesystem::create_directories(gdir + "/" + c.tree());   // GroupSink's files (removed when it goes)
                 sink = std::make_unique<GroupSink<std::uint16_t>>(gdir, c, mi, groups);
@@ -2448,8 +2443,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                 Group& g = groups[k];
                 g.load();                                       // its list of configurations, if it has one
                 sink->begin_group(k, g);
-                if (auto* const cells = dynamic_cast<twobit::Sink*>(sink.get())) twobit::solve(g, *cells, how);
-                else solve_group(g, *sink, how, alone);
+                solve_group(g, *sink, how, alone);
                 sink->end_group();
                 if (!sink->keeps_groups()) g.release();
         };
@@ -2491,11 +2485,9 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                 saved->on_stop(save_solved);
         }
         // the counts (positions per depth index and side to move): the wins, the losses, the longest
-        auto const* const cells = dynamic_cast<twobit::Sink const*>(sink.get());
         bool const limit = in_limited_ending(c);                // its values as they are kept, from here on
         auto const depths = [&](int s, std::uint64_t lo, std::span<std::uint16_t> out) {
                 if (bytes_sink) bytes_sink->depths(s, lo, out);
-                else if (cells) cells->depths(s, lo, out);
                 else for (std::uint16_t& d : out) d = std::uint16_t(to_depth(sink->at(s, lo++)));
                 if (limit) std::ranges::transform(out, out.begin(), [](std::uint16_t d) { return std::uint16_t(to_depth(limited(from_depth(d)))); });
         };
@@ -2555,7 +2547,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                   << thousands(groups.size()) << " groups" << (solved != groups.size() ? " (" + thousands(solved) + " solved, the others with their twins)" : std::string()) << ", " << thousands(positions) << " positions, " << thousands(mi.size) << " slots, wins " << thousands(wins[0]) << " / "
                   << thousands(wins[1]) << ", losses " << thousands(losses[0]) << " / " << thousands(losses[1]) << " (White / Black to move), longest " << longest
                   << " plies" << (rule_plies() != 0 ? std::format(", {} cursed or blessed ({})", thousands(late), LONE_KING_RULE ? std::format("past the {} moves of {} kings against one", LONE_KING.max_moves / 2, LONE_KING.num_pieces) : std::format("more than {} plies", rule_plies())) : std::string()) << ", peak RSS " << thousands(std::max(peak_solve, peak_write)) << " MB, " << duration(sec) << std::endl;
-        std::cout << "probe files " << (g_metric == Metric::wdl ? std::string() : probe_path(dir, c, DEPTH) + " " + thousands(fb.bytes[1]) + " bytes, ") << probe_path(dir, c, WDL) << " " << thousands(fb.bytes[2]) << " bytes ("
+        std::cout << "probe files " << probe_path(dir, c, DEPTH) << " " << thousands(fb.bytes[1]) << " bytes, " << probe_path(dir, c, WDL) << " " << thousands(fb.bytes[2]) << " bytes ("
                   << thousands(st.left_out) << " capture positions left out): solve " << duration(t_solve) << ", peak RSS " << thousands(peak_solve) << " MB; probe files " << duration(t_write) << ", peak RSS "
                   << thousands(peak_write) << " MB" << std::endl;
         print_stats(c, positions, groups.size(), sec);
@@ -2761,7 +2753,7 @@ std::string probe_tag(int kind)
 {
         static constexpr std::array dtm{ "dep", "dt3", "wd2" };
         std::string const what = g_metric == Metric::dtz ? std::format("{}{}", kind == DEPTH ? "dtz" : kind == WDL ? "wdl" : "depw", RULE_MOVES)
-                                 : g_metric == Metric::dtc ? kind == DEP ? "depwc" : file_kind(kind) : g_metric == Metric::wdl && kind == DEP ? "depw" : std::string(dtm[std::size_t(kind)]);
+                                 : g_metric == Metric::dtc ? kind == DEP ? "depwc" : file_kind(kind) : std::string(dtm[std::size_t(kind)]);
         return rules_name() + " " + board_name() + " " + what + (LONE_KING.max_moves == 0 && MAX_STREAK == 0 ? "" : std::format(" F({},{})", LONE_KING_RULE ? std::to_string(LONE_KING.max_moves / 2) : "-", MAX_STREAK != 0 ? std::to_string(MAX_STREAK) : "-"));
 }
 
@@ -3043,7 +3035,7 @@ void sub_tables_from(Material c, Depths const& depths, ExecutionPolicy const& po
                 };
         };
         std::vector<std::pair<int, int>> tables;                // (kind, side to move)
-        for (int k = captures ? 0 : g_metric == Metric::wdl ? WDL : DEPTH; k < (captures ? 1 : 3); ++k) {
+        for (int k = captures ? 0 : 1; k < (captures ? 1 : 3); ++k) {
                 out.t[std::size_t(k)].resize(std::size_t(ns));
                 for (int s = 0; s < ns; ++s) if (k != 1 || out.kept < 0 || s == out.kept) tables.emplace_back(k, s);
         }
@@ -4235,12 +4227,6 @@ int main(int argc, char* argv[])
                 if (!g_eng.signed_bytes() && rule_plies() != 0) { std::cerr << "build: cursed wins need the engine of signed bytes" << std::endl; return 2; }
                 if (par && !limit) g_threads = int(std::thread::hardware_concurrency());
                 g_dep = dep_from_env();
-                if (g_metric == Metric::wdl) {
-                        if (LONE_KING_RULE) { std::cerr << "build: a limit on the moves of an ending needs depths" << std::endl; return 2; }
-                        if (g_granularity != Granularity::material) { std::cerr << "build: wdl solves a material whole" << std::endl; return 2; }
-                        g_dep = g_byte_sink = true;             // its inputs are the dependency files, its table the sink
-                        g_sink_auto = g_group_files = g_write_stats = false;    // (no plies to count)
-                }
                 bool const ok = par ? build_material(a[1], mat_at(2), std::execution::par) : build_material(a[1], mat_at(2), std::execution::seq);
                 return ok ? 0 : 1;
         }
@@ -4272,7 +4258,7 @@ int main(int argc, char* argv[])
         }
         if (a.size() == 6 && a[0] == "drop") return drop_side(a[1], mat_at(2)) ? 0 : 1;      // drop <dir> wp bp wm bm
         if (a.size() >= 2 && a[0] == "probe") return probe_positions(a[1], std::vector<std::string>(a.begin() + 2, a.end())) ? 0 : 1;
-        std::cerr << "usage: tbgen build <dir> wp bp wm bm dtm|dtc|dtz|wdl [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [auto|groups|bytes|array] [nostats] [material|tempi|configuration] [mem=MB]"
+        std::cerr << "usage: tbgen build <dir> wp bp wm bm dtm|dtc|dtz [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [auto|groups|bytes|array] [nostats] [material|tempi|configuration] [mem=MB]"
                      " | bench n [samples] | configure n dtm|dtc|dtz [granularity] | check <dir> <name> | checkall <dir> n dtm | longest <dir> n dtm | serve <dir> [white black] | cmp86 <dir> <dir_thompson86> n dtm | probe <dir> [FEN...] | dep <dir> wp bp wm bm [threads=N] | stats <dir> wp bp wm bm [threads=N] | reencode <dir> <out> wp bp wm bm [threads=N]" << std::endl;
         return 2;
 }
