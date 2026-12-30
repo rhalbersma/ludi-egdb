@@ -2080,6 +2080,12 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         std::int64_t open = 0;
                         bool beyond = false;                                    // a loss beyond the rule: a candidate of round 2
                         [[maybe_unused]] std::int64_t late_replaced = 0;
+                        // Whether a win c can be that of a capture in pass 0, so that a faster one is none of this position's: of a dtm any,
+                        // of the others only the first beyond the rule, as a capture to a lost position wins in 1
+                        [[maybe_unused]] auto const perhaps_by_capture = [&](Code c) {
+                                if (!exits_end_count()) return c >= values::deep_win;
+                                return rule_plies() != 0 && (c == values::deep_win || (c > values::deep_win && R.win_plies(window.rank(c)) == rule_plies() + 1));
+                        };
                         // a loss in de - i: its predecessors have won
                         auto const mark_wins = [&](Place const& w, int i) {
                                 if constexpr (outcomes) {
@@ -2104,7 +2110,7 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 ludi_moves::for_each_predecessor_inside(g, w.p, w.gp, men_inside(), [&](std::uint64_t u) {
                                         Code c = other.get(u);
                                         while (c >= values::candidate && c < marked) {
-                                                if (c >= values::deep_win && ludi_moves::has_capture(other.at(u))) return;
+                                                if (perhaps_by_capture(c) && ludi_moves::has_capture(other.at(u))) return;
                                                 if (!other.cas(u, c, marked)) continue;
                                                 ++n_marked[std::size_t(i)];
                                                 if (c > values::deep_win) ++replaced[std::size_t(c)];
