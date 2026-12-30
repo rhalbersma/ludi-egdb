@@ -5,7 +5,7 @@
 
 // Does ATTACKER win these positions? Depth-first proof-number search (Nagai 2002) with a hash table shared by threads, above
 // databases of few pieces, and after it a check of the answer that does not rest on the search:
-//   a win      the whole proof is walked: every move of the defender, one of the attacker, never round in a circle
+//   a win      the whole proof is checked: every move of the defender, one of the attacker, never round in a circle
 //   no win     a set of positions that the attacker cannot leave: with the attacker to move every move stays in it, with the
 //              defender to move one does, and no win of the attacker in the databases is in it. Whoever stays in it never
 //              loses, going round in circles too, so nothing rests on how a position was reached (no graph-history interaction)
@@ -194,42 +194,123 @@ struct Thread {
 
 #include <unordered_set>
 
-// ---- walks a proof: every move of the defender, one of the attacker; never round in a circle
+// The check of a proof: every move of the defender, and of the attacker one that wins. The positions are gathered first, each once,
+// and then settled from the ends back, as in a database: a position counts as won only by way of positions settled before it, so
+// nothing rests on a circle. Where that leaves some unsettled, the attacker's other proven moves are gathered too.
 struct Walk {
-        std::unordered_map<u64, u32> done; std::unordered_set<u64> open; u64 researched = 0, leaves = 0; Thread t; int depth_now = 0;
-        static u64 id(Hk k) { return k.a ^ (k.b * 0x9E3779B97F4A7C15ull); }
-        // the plies to the end along this proof; -1: not without a circle
-        int go(Pos const& p)
+        static constexpr u32 none = ~u32(0);
+        struct Node { Pos p; u32 parents = none, left = 0; int depth = -1, deepest = 0; bool all = false; };
+        struct Edge { u32 parent, next; };
+        std::vector<Node> done; std::vector<Edge> edges; std::unordered_map<u64, u32> at; std::vector<u32> todo;
+        u64 researched = 0, leaves = 0, room = 16'000'000; std::string bad;
+        std::mutex door;
+
+        // the plies to the end where the game or the databases tell; -1: not won there, -2: they do not tell
+        static int told(Pos const& c)
         {
-                Hk const k = key(p); u64 const h = id(k);
-                if (auto const it = done.find(h); it != done.end()) return int(it->second);
-                if (open.contains(h)) return -1;
+                if (gone(c)) return ended_for_attacker(c) ? 0 : -1;
+                if (int(c.occ().size()) <= n_db) return !won_by_attacker(c) ? -1 : one_bit ? 0 : int(shown_plies(plies(probe(c))));
+                return ludi_moves::moves(c).empty() ? (ended_for_attacker(c) ? 0 : -1) : -2;
+        }
+        static std::vector<Pos> children(Pos const& p)
+        {
                 std::vector<Pos> cs; for (auto const& m : ludi_moves::moves(p)) if (std::ranges::find(cs, m.next) == cs.end()) cs.push_back(m.next);
-                bool const any = p.stm == attacker; int r = any ? -1 : 0;
-                if (cs.empty()) { if (!ended_for_attacker(p)) { std::puts("BAD: the attacker has not won"); std::exit(1); } done[h] = 0; return 0; }
-                open.insert(h);
-                auto const value = [&](Pos const& c) -> int {                                                        // of a child: plies, or -1
-                        if (gone(c)) return ended_for_attacker(c) ? 0 : -1;
-                        if (int(c.occ().size()) > n_db && ludi_moves::moves(c).empty()) return ended_for_attacker(c) ? 0 : -1;
-                        if (int(c.occ().size()) <= n_db) { ++leaves; return !won_by_attacker(c) ? -1 : one_bit ? 0 : int(shown_plies(plies(probe(c)))); }
-                        return go(c);
-                };
-                if (any) {
-                        for (int round = 0; round < 3 && r < 0; ++round) {
-                                for (auto const& c : cs) if (int(c.occ().size()) <= n_db || gone(c) || ludi_moves::moves(c).empty()) if (int const x = value(c); x >= 0 && (r < 0 || x + 1 < r)) r = x + 1;
-                                if (r < 0) for (auto const& c : cs) if (done.contains(id(key(c)))) if (int const x = value(c); r < 0 || x + 1 < r) r = x + 1;
-                                if (r < 0) for (auto const& c : cs) { Val v; if (int(c.occ().size()) > n_db && look_up(key(c), v) && v.pn == 0) if (int const x = value(c); x >= 0) { r = x + 1; break; } }
-                                if (r < 0) { ++researched; t.path.clear(); if (round) for (auto const& c : cs) t.search(c, key(c), OO, OO); else if (t.again(p, k).pn != 0) { std::puts("BAD: not proven again"); std::exit(1); } }
+                return cs;
+        }
+        static bool proven(Pos const& c) { Val v; return look_up(key(c), v) && v.pn == 0; }
+        static u64 id(Pos const& p) { Hk const k = key(p); return k.a ^ (k.b * 0x9E3779B97F4A7C15ull); }
+
+        u32 enter(Pos const& p)
+        {
+                auto const [it, is_new] = at.try_emplace(id(p), u32(done.size()));
+                if (is_new) { done.push_back({ p }); todo.push_back(it->second); }
+                return it->second;
+        }
+        void settle(u32 x, int depth)
+        {
+                if (done[x].depth >= 0) return;
+                done[x].depth = depth;
+                for (std::vector<u32> now{ x }; !now.empty();) {
+                        u32 const c = now.back(); now.pop_back();
+                        for (u32 e = done[c].parents; e != none; e = edges[e].next) {
+                                Node& n = done[edges[e].parent];
+                                if (n.depth >= 0) continue;
+                                n.deepest = std::max(n.deepest, done[c].depth + 1);
+                                if (n.p.stm != attacker) { if (--n.left != 0) continue; n.depth = n.deepest; } else n.depth = done[c].depth + 1;
+                                now.push_back(edges[e].parent);
                         }
                 }
-                else for (auto const& c : cs) {
-                        int x = value(c);
-                        if (x < 0) { r = -1; break; }
-                        r = std::max(r, x + 1);
+        }
+        // x to the position c: whether it was settled already
+        bool link(u32 x, Pos const& c)
+        {
+                u32 const k = enter(c);
+                if (done[k].depth >= 0) { done[x].deepest = std::max(done[x].deepest, done[k].depth + 1); return true; }
+                edges.push_back({ x, done[k].parents }); done[k].parents = u32(edges.size() - 1);
+                return false;
+        }
+        // all: every proven move of the attacker, else one
+        void look_at(u32 x, bool all, Thread& t)
+        {
+                Pos p; { std::lock_guard const l(door); p = done[x].p; }
+                auto const cs = children(p); std::vector<int> told_of; for (auto const& c : cs) told_of.push_back(told(c));
+                if (p.stm != attacker) {
+                        std::lock_guard const l(door);
+                        u32 left = 0; int deepest = 0;
+                        for (std::size_t i = 0; i < cs.size(); ++i) {
+                                if (told_of[i] == -1) { bad = "a move of the defender is not lost: " + fen_of(cs[i]); return; }
+                                if (told_of[i] >= 0) { ++leaves; deepest = std::max(deepest, told_of[i] + 1); } else left += !link(x, cs[i]);
+                        }
+                        done[x].left = left; done[x].deepest = std::max(done[x].deepest, deepest);
+                        if (left == 0) settle(x, done[x].deepest);
+                        return;
                 }
-                open.erase(h);
-                if (r >= 0) done[h] = u32(r);
-                return r;
+                int best = -1; for (int const d : told_of) if (d >= 0 && (best < 0 || d < best)) best = d;
+                if (best >= 0) { std::lock_guard const l(door); ++leaves; settle(x, best + 1); return; }
+                std::vector<Pos> won;
+                for (int round = 0; round < 3 && won.empty(); ++round) {
+                        for (std::size_t i = 0; i < cs.size(); ++i) if (told_of[i] == -2 && proven(cs[i])) won.push_back(cs[i]);
+                        if (!won.empty()) break;
+                        { std::lock_guard const l(door); ++researched; }
+                        t.path.clear();
+                        if (round == 0) t.again(p, key(p)); else for (std::size_t i = 0; i < cs.size(); ++i) if (told_of[i] == -2 && t.search(cs[i], key(cs[i]), OO, OO).pn == 0) { won.push_back(cs[i]); break; }
+                }
+                std::lock_guard const l(door);
+                if (won.empty()) { bad = "not proven again: " + fen_of(p); return; }
+                if (all) { for (auto const& c : won) if (link(x, c)) { settle(x, done[x].deepest); return; } return; }
+                auto const known = std::ranges::find_if(won, [&](Pos const& c) { auto const it = at.find(id(c)); return it != at.end() && done[it->second].depth >= 0; });
+                if (link(x, known != won.end() ? *known : won.front())) settle(x, done[at[id(known != won.end() ? *known : won.front())]].depth + 1);
+        }
+        // the plies to the end along this proof; -1: not shown, and why in bad
+        int go(Pos const& root, int T)
+        {
+                enter(root); done[0].all = false; auto const t0 = std::chrono::steady_clock::now(); double next = 60;
+                for (bool all = false;; all = true) {
+                        if (all) {
+                                std::size_t n = 0;
+                                for (u32 x = 0; x < done.size(); ++x) if (done[x].depth < 0 && done[x].p.stm == attacker && !done[x].all) { done[x].all = true; todo.push_back(x); ++n; }
+                                if (n == 0) { bad = "a circle"; return -1; }
+                        }
+                        std::atomic<int> working{ 0 }; std::vector<std::thread> ts;
+                        for (int me = 0; me < T; ++me) ts.emplace_back([&, me] {
+                                Thread t; t.id = unsigned(me);
+                                for (;;) {
+                                        u32 x = none; bool every = false;
+                                        {
+                                                std::lock_guard const l(door);
+                                                if (done.size() > room) bad = "more positions than there is room for";
+                                                if (!bad.empty() || done[0].depth >= 0 || (todo.empty() && working == 0)) return;
+                                                if (!todo.empty()) { x = todo.back(); todo.pop_back(); ++working; every = done[x].all; }
+                                                if (me == 0) if (double const s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); s > next) { next *= 1.5; std::printf("   check %6.0f s %zu positions, %zu to look at, %lu searched again\n", s, done.size(), todo.size(), researched); std::fflush(stdout); }
+                                        }
+                                        if (x == none) { std::this_thread::yield(); continue; }
+                                        look_at(x, every, t); --working;
+                                }
+                        });
+                        for (auto& t : ts) t.join();
+                        if (!bad.empty()) return -1;
+                        if (done[0].depth >= 0) return done[0].depth;
+                }
         }
 };
 
@@ -267,7 +348,8 @@ int main(int argc, char** argv)
                 tell("search"); 
                 if (v.pn == 0) {
                         stop = false; for (auto& b : busy) b = 0;
-                        Walk w; auto const t2 = std::chrono::steady_clock::now(); int const d = w.go(root);
+                        Walk w; auto const t2 = std::chrono::steady_clock::now(); int const d = w.go(root, T);
+                        if (d < 0) { std::printf("WON by the search, the check failed: %s; %zu positions, %lu searched again\n", w.bad.c_str(), w.done.size(), w.researched); std::fflush(stdout); settled[std::size_t(arg)] = true; continue; }
                         std::printf("PROVEN; walked: %zu positions, %lu leaves in the databases, %lu searched again, at most %d plies, %.0f s\n", w.done.size(), w.leaves, w.researched, d, std::chrono::duration<double>(std::chrono::steady_clock::now() - t2).count()); std::fflush(stdout);
                         settled[std::size_t(arg)] = true; continue;
                 }
