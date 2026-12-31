@@ -18,6 +18,7 @@
 #include "materials_6x6.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <numeric>
 #include <utility>
 #include <vector>
 
@@ -91,6 +92,27 @@ public:
         }
 };
 
+// Of n men of a colour moving up, their placements cut into buckets: per bucket the last one from which one step of a man (to any square of the
+// next row, so no geometry is needed) can lead to it, itself if none
+inline std::vector<std::uint64_t> last_from(int n, std::uint64_t placements, std::uint64_t buckets)
+{
+        std::vector<std::uint64_t> last(buckets);
+        std::ranges::iota(last, std::uint64_t(0));
+        for (std::uint64_t r = 0; r < placements; ++r) {
+                bitboard const men = unrank_in(r, n, DOM_WM);
+                for (auto const from : men)
+                        for (auto const to : DOM_WM - men)
+                                if (row_of(int(to)) == row_of(int(from)) - 1) {
+                                        bitboard after = men;
+                                        after.erase(from);
+                                        after.insert(to);
+                                        std::uint64_t& l = last[rank_in(after, DOM_WM) * buckets / placements];
+                                        l = std::max(l, r * buckets / placements);
+                                }
+        }
+        return last;
+}
+
 class Slices {
         std::uint64_t white_, black_;
         BlackToMove direct_, turned_;                           // of the material, and of its mirror image
@@ -105,6 +127,16 @@ public:
         std::uint64_t size(std::uint64_t slice) const { return configurations(slice) * direct_.index().kings(); }
         std::uint64_t configurations(std::uint64_t slice) const { return direct_.configurations(slice); }
         std::uint64_t men(std::uint64_t slice, std::uint64_t u) const { return direct_.men(slice, u); }
+
+        // per slice: the last one, in the order of their numbers, that a man move leads out of into it
+        std::vector<std::uint64_t> last_users() const
+        {
+                MatIndex const& mi = direct_.index();
+                auto const white = last_from(mi.c.wm, mi.swm, white_), black = last_from(mi.c.bm, mi.sbm, black_);
+                std::vector<std::uint64_t> last(number());
+                for (std::uint64_t i = 0; i < white_; ++i) for (std::uint64_t j = 0; j < black_; ++j) last[i * black_ + j] = std::max(white[i] * black_ + j, i * black_ + black[j]);
+                return last;
+        }
 
         // the slice, and there the index of the first position with these men and this side to move: the king index comes on top
         Slot first(Pos const& p) const
