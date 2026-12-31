@@ -1696,25 +1696,33 @@ struct Found {
         }
 };
 
-// f(q) for the cells of [lo, hi) that hold one of the codes, 64 at a time
+// A bit for each of 64 cells: does it hold one of the codes? The compiler vectorizes the comparison of the loop, but not the step to bits
+inline constexpr std::size_t CELLS_AT_A_TIME = 64;
+template<std::size_t N>
+std::uint64_t cells_with(values::Code const* cells, std::array<values::Code, N> const& codes)
+{
+#if defined(__AVX2__)
+        auto const half = [&](values::Code const* at) {
+                __m256i const c = _mm256_loadu_si256(reinterpret_cast<__m256i const*>(at));
+                __m256i any = _mm256_setzero_si256();
+                for (values::Code const code : codes) any = _mm256_or_si256(any, _mm256_cmpeq_epi8(c, _mm256_set1_epi8(code)));
+                return std::uint64_t(std::uint32_t(_mm256_movemask_epi8(any)));
+        };
+        return half(cells) | half(cells + 32) << 32;
+#else
+        std::uint64_t bits = 0;
+        for (std::size_t j = 0; j < CELLS_AT_A_TIME; ++j) bits |= std::uint64_t(std::ranges::contains(codes, cells[j])) << j;
+        return bits;
+#endif
+}
+
+// f(q) for the cells of [lo, hi) that hold one of the codes; f may change the cells
 template<std::size_t N, class F>
 void for_each_code(values::Code const* cells, std::uint64_t lo, std::uint64_t hi, std::array<values::Code, N> const& codes, F const& f)
 {
-        constexpr std::size_t n = 64;
         std::uint64_t q = lo;
-        for (; q + n <= hi; q += n) {
-                alignas(n) std::array<values::Code, n> c;
-                alignas(n) std::array<std::uint8_t, n> hit;
-                std::memcpy(c.data(), cells + q, n);
-                for (std::size_t j = 0; j < n; ++j) {
-                        bool any = false;
-                        for (std::size_t k = 0; k < N; ++k) any |= c[j] == codes[k];
-                        hit[j] = any;
-                }
-                auto const words = std::bit_cast<std::array<std::uint64_t, n / 8>>(hit);
-                for (std::size_t k = 0; k < words.size(); ++k)
-                        for (std::uint64_t m = words[k]; m != 0; m &= m - 1) f(q + 8 * k + std::uint64_t(std::countr_zero(m)) / 8);
-        }
+        for (; q + CELLS_AT_A_TIME <= hi; q += CELLS_AT_A_TIME)
+                for (std::uint64_t m = cells_with(cells + q, codes); m != 0; m &= m - 1) f(q + std::uint64_t(std::countr_zero(m)));
         for (; q < hi; ++q) if (std::ranges::contains(codes, cells[q])) f(q);
 }
 
