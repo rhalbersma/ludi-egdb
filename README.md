@@ -4,6 +4,7 @@
 [![License](https://img.shields.io/badge/license-Boost-blue.svg)](https://opensource.org/licenses/BSL-1.0)
 [![Language](https://img.shields.io/badge/language-C++-blue.svg)](https://isocpp.org/)
 [![Standard](https://img.shields.io/badge/c%2B%2B-23-blue.svg)](https://en.wikipedia.org/wiki/C%2B%2B#Standardization)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/rhalbersma/ludi-egdb/badge)](https://scorecard.dev/viewer/?uri=github.com/rhalbersma/ludi-egdb)
 
 Distance-to-mate (DTM) endgame databases for positions with only kings, on any rectangular
 chequered board `W × H` (optionally with squares removed), for two rule sets:

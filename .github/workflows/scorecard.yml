@@ -1,0 +1,33 @@
+#          Copyright Rein Halbersma 2026.
+# Distributed under the Boost Software License, Version 1.0.
+#    (See accompanying file LICENSE_1_0.txt or copy at
+#          http://www.boost.org/LICENSE_1_0.txt)
+
+# The workflow that cpp-ci renders for the other repositories, by hand while this one has no .github/cpp-ci.toml.
+
+name: Scorecard
+
+# Read-only at workflow level: scorecard-action refuses to publish from a workflow whose top level grants write.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [ main ]
+  branch_protection_rule:
+  schedule:
+    - cron: '50 5 * * 1'
+  workflow_dispatch:
+
+jobs:
+  scorecard:
+    permissions:
+      contents: read
+      security-events: write
+      id-token: write
+      actions: read
+    uses: rhalbersma/cpp-ci/.github/workflows/scorecard.yml@dd20cfc52b076838ba03c0eec7a13fd455657df0 # v0.29.0
