@@ -80,7 +80,7 @@ def main(argv):
         sys.exit(status)
     if status != 0:
         with open(fail, 'w') as f:
-            f.write(datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S') + '\n')
+            f.write(datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S') + ' UTC\n')
             f.write(f'exit {status}\n')
             for line in tail(log, 5):
                 f.write(line + '\n')
