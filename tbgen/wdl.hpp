@@ -37,8 +37,9 @@
 // solve_group_signed does the work, as for the metrics with depths. Where those act on the results of their ply, this acts on the new ones:
 //   a new loss    its predecessors that are not won yet become a new win, and it a loss
 //   a new win     its predecessors at 0 become candidates, and it a win
-//   a candidate   lost if every move inside leads to a win, and a win that is no longer new: so what a pass finds does not depend on
-//                 the order of the cells or the threads. Its predecessors are told at once. Else it is unknown again
+//   a candidate   lost if every move inside leads to a win, a new one too: there are no distances to get wrong, and one pass can go
+//                 through several plies. Its predecessors are told at once. Else it is unknown again. Under a K-move rule the
+//                 plies count, and a win only does once it is no longer new
 //
 // Five outcomes take two rounds of that. Round 1 is for the wins and the losses, round 2 for the cursed wins and the blessed losses, with
 // the wins as wins too. What starts round 2 are the moves out to a blessed loss or a cursed win and, under the K-move rule, what

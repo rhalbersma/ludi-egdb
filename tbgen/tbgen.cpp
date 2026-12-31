@@ -2053,9 +2053,10 @@ void solve_group_signed(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 else if (sweeps.round == 2) { lost = Cells::new_blessed; won = Cells::new_cursed; lost1 = won1 = values::candidate; }
                 else if (!plies_count) { lost = Cells::new_loss; won = Cells::new_win; lost1 = won1 = values::candidate; }
                 else { lost = Cells::late_loss; won = Cells::late_win; lost1 = ply == 0 ? values::candidate : Code(Cells::early_loss); won1 = ply == 0 ? values::candidate : Code(Cells::early_win); }
-                // the wins of the other side that nothing can make faster any more, a code beyond the fastest win if there are none
+                // the wins of the other side that nothing can make faster any more, a code beyond the fastest win if there are none.
+                // Of outcomes without plies to count every win, the new ones too
                 int due;
-                if constexpr (outcomes) due = sweeps.round == 2 ? Cells::cursed : Cells::last_win;
+                if constexpr (outcomes) due = sweeps.round == 2 ? Cells::cursed : plies_count ? Cells::last_win : Cells::new_win;
                 else due = !R.halved ? (ply == 0 ? values::fastest + 1 : window.win(ply - 1)) : ply <= WIN_PARITY ? values::fastest + 1 : window.win(R.rank(ply - 1 - WIN_PARITY));
                 if (dir_mode == 2 && win_phase && !sweeps.again) sweeps.dir_next[opp] = double(sweeps.undecided[opp]) < alpha * double(n_win) ? Dir::forward : Dir::retro;
                 bool const mark = sweeps.dir_next[opp] == Dir::retro && n_win != 0;
