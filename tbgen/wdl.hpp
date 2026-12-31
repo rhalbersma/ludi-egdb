@@ -176,18 +176,18 @@ static_assert(cells_hold<ThreeOutcomes> && cells_hold<FiveOutcomes>);
 class Sink : public DepthSink<std::uint16_t>
 {
 protected:
-        MatIndex const& mi_;
+        slices::Part part_;
         std::array<Words, 2> words_;
         bool one_;
 
         std::uint64_t* cells(int side) const { return const_cast<std::uint64_t*>(words_[std::size_t(side)].data()); }
 
 public:
-        Sink(Material c, MatIndex const& mi) : mi_(mi), one_(one_sided(c)) { for (int s = 0; s < sides(c); ++s) words_[std::size_t(s)].resize(words_of(mi.size, bits())); }
+        explicit Sink(slices::Part const& part) : part_(part), one_(part.one) { for (int s = 0; s < part.sides(); ++s) words_[std::size_t(s)].resize(words_of(part.size(), bits())); }
         // its own cells for the engine, if the whole material is one group
         std::array<std::uint64_t*, 2> lend(Group const& g, int tables) const
         {
-                if (!g.all || g.P != mi_.size || tables != (one_ ? 1 : 2)) return {};
+                if (!g.all || g.P != part_.size() || tables != (one_ ? 1 : 2)) return {};
                 return { cells(0), cells(tables - 1) };
         }
         void begin_group(std::size_t, Group const&) override {}
@@ -196,7 +196,7 @@ public:
         {
                 if (!(one_ && side == 1 && g.twin < 0)) DepthSink::put_block(side, g, lo, values);      // (else the White-to-move values again, mirrored)
         }
-        std::uint16_t read(int side, Pos const& p) const override { return one_ && side == 1 ? at(0, mi_.index(mirror(p))) : at(side, mi_.index(p)); }
+        std::uint16_t read(int side, Pos const& p) const override { return one_ && side == 1 ? at(0, part_.index(mirror(p))) : at(side, part_.index(p)); }
         virtual void depths(int side, std::uint64_t lo, std::span<std::uint16_t> out) const = 0;
         // the values of a solved material, for a checkpoint
         template<class Archive>
@@ -207,16 +207,25 @@ template<class Line>
 class SinkOf final : public Sink
 {
         Cells<Line> table(int side) const { Cells<Line> t; t.cells = cells(side); return t; }
+        static auto code(std::uint16_t v)
+        {
+                Outcome const w = wdl_of(v);
+                return w == outcome::won ? Line::win : w == outcome::lost ? Line::loss : w == outcome::cursed ? Line::cursed : Line::blessed;
+        }
 
 public:
         using Sink::Sink;
         // of a group with cells of its own
         void put(int side, std::uint64_t, Pos const& p, std::uint16_t v) override
         {
-                if (v == 0) return;
-                Outcome const w = wdl_of(v);
-                table(one_ ? 0 : side).put(mi_.index(one_ && side == 1 ? mirror(p) : p),
-                                           w == outcome::won ? Line::win : w == outcome::lost ? Line::loss : w == outcome::cursed ? Line::cursed : Line::blessed);
+                if (v != 0) table(one_ ? 0 : side).put(part_.index(one_ && side == 1 ? mirror(p) : p), code(v));
+        }
+        void put_block(int side, Group const& g, std::uint64_t lo, std::span<std::uint16_t const> values) override
+        {
+                if (!part_.slices) return Sink::put_block(side, g, lo, values);
+                if (one_ && side == 1 && g.twin < 0) return;
+                Cells<Line> const to = table(one_ ? 0 : side);
+                part_.for_each_index(g, side, lo, lo + values.size(), [&](std::uint64_t slot, std::uint64_t q) { if (std::uint16_t const v = values[q - lo]; v != 0) to.put(slot, code(v)); });
         }
         std::uint16_t at(int side, std::uint64_t slot) const override { return value(Line::outcome(table(side).get(slot))); }
         void depths(int side, std::uint64_t lo, std::span<std::uint16_t> out) const override
@@ -235,10 +244,10 @@ std::array<Cells<Line>, 2> Cells<Line>::lend(DepthSink<std::uint16_t>& sink, Gro
         return out;
 }
 
-inline std::unique_ptr<Sink> make_sink(Material c, MatIndex const& mi)
+inline std::unique_ptr<Sink> make_sink(slices::Part const& part)
 {
-        if (five_outcomes()) return std::make_unique<SinkOf<FiveOutcomes>>(c, mi);
-        return std::make_unique<SinkOf<ThreeOutcomes>>(c, mi);
+        if (five_outcomes()) return std::make_unique<SinkOf<FiveOutcomes>>(part);
+        return std::make_unique<SinkOf<ThreeOutcomes>>(part);
 }
 
 }       // namespace wdl
