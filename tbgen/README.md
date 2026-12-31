@@ -334,7 +334,7 @@ What is left of the value line of the other metrics fits a signed number of thre
 | −4 | drawn, certain: every move is out, and the best of them draws | | −128 |
 | −3 | lost | | a loss of an earlier ply |
 | −2 | lost, new | its predecessors at −1, 0 and +1 become +2; it becomes −3 | a loss of this ply |
-| −1 | candidate | lost if every move inside leads to a +3: −3, and its predecessors told at once; else 0 | −1 |
+| −1 | candidate | lost if every move inside leads to a +2 or +3: −3, and its predecessors told at once; else 0 | −1 |
 | 0 | unknown | looked at like a candidate in a forward pass | 0 |
 | +1 | at least a draw: a move out draws. A move inside may still win it | | +1 |
 | +2 | won, new | its predecessors at 0 become −1, unless the next pass is a forward one; it becomes +3 | a win of this ply |
@@ -347,9 +347,11 @@ At the end −3 is a loss, +3 a win and the rest a draw.
   Only the start differs: the DTC has White's losses in 0 in its first pass and those in 1 in its third, WDL has both in the first. After
   that White is a turn ahead.
 * **Forward or backward** is chosen by the counts, as in the others: forward if the other side has fewer than two open positions per new win.
-* **A candidate counts only +3.** With +2 as well some losses would be found a pass earlier, but which would depend on the order of the
-  cells and on the threads. Now every pass finds the same in every run. (With one table, of a one-sided material, the number of positions
-  looked at can differ by a few: some are won by another thread just before their turn.)
+* **A candidate counts +2 as well as +3.** A new win is as certain as an old one, and without distances it does not matter in which pass a
+  loss is found. So one pass can go through several plies: a loss makes wins, and a candidate later in the same pass counts them. The
+  other metrics cannot, and neither can WDL-K where it counts the plies up to K. What a pass finds, and with it the number of
+  passes, depends on the order of the cells and with several threads on their timing; the table at the end does not. The numbers
+  in the log are therefore not those of a distance.
 * **21 cells in a word of 64 bits**, so a cell changes in one atomic step.
 
 ```
@@ -365,7 +367,7 @@ One material of 8x8 Russian giveaway (`05-02-03-01-01`, 18.5 M positions), one t
 
 | | DTM | DTC | WDL |
 |---|---|---|---|
-| passes after pass 0 | about 48 | 28 | 26 |
+| passes after pass 0 | about 48 | 28 | 21 |
 | time after pass 0 | 4.2 s | 2.1 s | 2.1 s |
 | bits per position | 8 | 8 | 3.05 |
 
@@ -395,7 +397,7 @@ With cursed wins (C) and blessed losses (B), L < B < D < C < W, four bits are en
 
 It is the same loop once more, in two rounds:
 
-* **Round 1** finds the wins and the losses, just as the three bits do. What pass 0 knows of C and B waits.
+* **Round 1** finds the wins and the losses, just as the three bits do, but where plies count a candidate counts only old wins (+6 and +7). What pass 0 knows of C and B waits.
 * **Between them** one pass turns "at least C" into new cursed wins and "at least B" into candidates, as their moves inside may all lose already,
   or, with a capture on the board, into new blessed losses.
 * **"At least C" and "at least B" also stand for certainly so**, without a move inside. Whoever marks such a position first looks for a capture on the board, as with a
