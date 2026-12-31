@@ -113,8 +113,9 @@ inline bool stdout_is_terminal() { return ::_isatty(::_fileno(stdout)) != 0; }
 inline bool stdout_is_terminal() { return ::isatty(STDOUT_FILENO) != 0; }
 #endif
 #include <atomic>
+#include <chrono>
+#include <format>
 #include <cstdio>
-#include <ctime>
 #include <execution>
 #include <filesystem>
 #include <cassert>
@@ -758,18 +759,9 @@ struct DepthCodes {
 constexpr DepthCodes dtm_codes{ true, 245, 246 }, dtz_codes{ false, 123, 122 };  // DTM: 125 / 126; DTZ: 125 / 127
 // The gen log's passes (see the engine's sweeps): aligned columns, thousands separators (thousands, above), each line
 // flushed when written so that `tail -f` follows a build
-inline std::string date_time()
+inline std::string date_time()          // UTC
 {
-        std::time_t const now = std::time(nullptr);
-        std::tm tm{};
-#ifdef _WIN32
-        localtime_s(&tm, &now);
-#else
-        localtime_r(&now, &tm);         // (glibc's std::localtime reads the time zone file again at every call)
-#endif
-        char buf[32];
-        std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &tm);
-        return buf;
+        return std::format("{:%F %T}", std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
 }
 
 class PassLog
@@ -790,7 +782,7 @@ public:
         {
                 if (!on_) return;
                 char buf[256];
-                std::snprintf(buf, sizeof buf, "%-19s %5s %4s %4s %7s %15s %15s %15s %10s %13s", "date       time", "pass", "stm", "dir", "plies", "scanned", "losses", "wins", "s", "pos/s");
+                std::snprintf(buf, sizeof buf, "%-19s %5s %4s %4s %7s %15s %15s %15s %10s %13s", "date     time (UTC)", "pass", "stm", "dir", "plies", "scanned", "losses", "wins", "s", "pos/s");
                 put(buf);
         }
         void pass0(int stm, std::uint64_t scanned, std::uint64_t losses, std::uint64_t wins, std::uint64_t draws, double s)
