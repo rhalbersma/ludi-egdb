@@ -493,7 +493,8 @@ class ByteSink final : public DepthSink<std::uint16_t>
         std::uint8_t* map_[2]{};                                // the depth index, or an escape token
         std::uint8_t* extra_[2]{};                              // the extra byte of an escape token
         std::size_t size_ = 0;
-        std::atomic<bool> beyond_{ false };
+        std::atomic<bool> beyond_{ false }, escapes_{ false };  // escapes_: of put_slot
+        bool in_file_order_ = false;                            // a slice after to_file_order()
         bool one_ = false;                                      // a one-sided material: the White-to-move side only
         std::unique_ptr<SolvedValues const> solved_;            // set: map_ holds the engine's signed bytes (solved())
 
@@ -507,15 +508,15 @@ class ByteSink final : public DepthSink<std::uint16_t>
 
         std::uint16_t value(int side, std::uint64_t i) const
         {
-                if (one_ && side == 1) return value(0, part_.slices ? i : mirror_index(*part_.mi, i));
+                if (one_ && side == 1) return value(0, mirror_index(*part_.mi, i));
                 if (solved_) { std::uint16_t d; depths(side, i, std::span(&d, 1)); return from_depth(d); }
+                return from_depth(depth(side, i));
+        }
+        std::uint16_t depth(int side, std::uint64_t i) const
+        {
                 std::uint8_t const b = std::atomic_ref<std::uint8_t>(map_[side][i]).load(std::memory_order_acquire);
-                int d = b;
-                if (b >= g_esc) {
-                        std::uint8_t const x = std::atomic_ref<std::uint8_t>(extra_[side][i]).load(std::memory_order_relaxed);
-                        d = g_esc + ZRANGE * (b - g_esc) + x;
-                }
-                return from_depth(d);
+                if (b < g_esc) return b;
+                return std::uint16_t(g_esc + ZRANGE * (b - g_esc) + std::atomic_ref<std::uint8_t>(extra_[side][i]).load(std::memory_order_relaxed));
         }
 
 public:
@@ -562,19 +563,20 @@ public:
                 if (d >= g_esc) {                                               // an escape token and its extra byte
                         if (d > max_depth_index(g_esc)) { beyond_.store(true, std::memory_order_relaxed); return; }
                         b = std::uint8_t(g_esc + (d - g_esc) / ZRANGE);
+                        if (!escapes_.load(std::memory_order_relaxed)) escapes_.store(true, std::memory_order_relaxed);
                         std::atomic_ref<std::uint8_t>(extra_[side][i]).store(std::uint8_t((d - g_esc) % ZRANGE), std::memory_order_relaxed);
                 }
                 std::atomic_ref<std::uint8_t>(map_[side][i]).store(b, std::memory_order_release);
         }
         void put(int side, std::uint64_t, Pos const& p, std::uint16_t v) override
         {
-                put_slot(one_ ? 0 : side, part_.index(one_ && side == 1 ? mirror(p) : p), v);
+                put_slot(one_ ? 0 : side, part_.cell(one_ && side == 1 ? mirror(p) : p), v);
         }
         void put_block(int side, Group const& g, std::uint64_t lo, std::span<std::uint16_t const> values) override
         {
                 if (one_ && side == 1 && g.twin < 0) return;            // the group's own White-to-move values again, mirrored; else its twin's (pair_twins)
                 if (part_.slices) {
-                        part_.for_each_index(g, side, lo, lo + values.size(), [&](std::uint64_t slot, std::uint64_t q) { if (std::uint16_t const v = values[q - lo]; v != 0) put_slot(one_ ? 0 : side, slot, v); });
+                        part_.for_each_cell(g, side, lo, lo + values.size(), [&](std::uint64_t slot, std::uint64_t q) { if (std::uint16_t const v = values[q - lo]; v != 0) put_slot(one_ ? 0 : side, slot, v); });
                         return;
                 }
                 if (one_ && side == 1) return DepthSink::put_block(side, g, lo, values);
@@ -584,10 +586,44 @@ public:
                                 if (std::uint16_t const v = values[q - lo + j]; v != 0) put_slot(side, slot + j, v);
                 });
         }
-        std::uint16_t read(int side, Pos const& p) const override { return value(side, part_.index(p)); }
+        std::uint16_t read(int side, Pos const& p) const override
+        {
+                if (part_.slices && one_ && side == 1) return value(0, part_.cell(mirror(p)));
+                return value(side, part_.cell(p));
+        }
         std::uint16_t at(int side, std::uint64_t slot) const override { return value(side, slot); }
         // the depth indices of the slots lo, lo + 1, ... of a stored side to move, after the last group
         void depths(int side, std::uint64_t lo, std::span<std::uint16_t> out) const
+        {
+                assert(!part_.slices || side == 1 || in_file_order_);
+                held_depths(side, lo, out);
+        }
+        // a slice that is solved, and has been copied for the later ones: its cells with White to move from the held order to the file's, a placement of the men at a time
+        template<class ExecutionPolicy>
+        void to_file_order(ExecutionPolicy const& policy)
+        {
+                in_file_order_ = true;
+                std::uint64_t const kings = part_.mi->kings();
+                bool const together = kings >= 64 * block_size;         // one after another, each on all the threads; else side by side
+                auto const turn = [&](std::uint8_t* const plane, std::uint64_t first, std::vector<std::uint8_t>& to, auto const& on) {
+                        to.resize(kings);
+                        for_blocks(on, kings, [&](std::uint64_t a, std::uint64_t b) {
+                                part_.slices->for_each_held(part_.slice, first + a, first + b, [&](std::uint64_t i, std::uint64_t held) { to[i - first] = plane[held]; });
+                        });
+                        for_blocks(on, kings, [&](std::uint64_t a, std::uint64_t b) { std::copy(to.data() + a, to.data() + b, plane + first + a); });
+                };
+                for (std::uint8_t* const plane : { map_[0], escapes_.load() ? extra_[0] : nullptr }) {
+                        if (!plane) continue;
+                        std::uint64_t const configurations = size_ / kings;
+                        if (together) { std::vector<std::uint8_t> to; for (std::uint64_t u = 0; u < configurations; ++u) turn(plane, u * kings, to, policy); }
+                        else {
+                                auto const all = std::views::iota(std::uint64_t(0), configurations);
+                                std::for_each(policy, all.begin(), all.end(), [&](std::uint64_t u) { thread_local std::vector<std::uint8_t> to; turn(plane, u * kings, to, std::execution::seq); });
+                        }
+                }
+        }
+        // the same in the order of the cells
+        void held_depths(int side, std::uint64_t lo, std::span<std::uint16_t> out) const
         {
                 if (solved_) return solved_->depths(side, num_blocks(size_), reinterpret_cast<values::Code const*>(map_[side]), lo, out);
                 std::span const cells(map_[side] + lo, out.size());
@@ -3708,7 +3744,7 @@ public:
         // no lookup is under way: let go of the unpacked chunks if they take too much
         void tidy() { if (unpacked_ > room_) forget(); }
 
-        // The slice is done: its depths, by side to move. most: the largest of them
+        // The slice is done: its depths, by side to move and cell. most: the largest of them
         template<class Depths, class ExecutionPolicy>
         void keep(slices::Part const& part, Depths const& depths, int most, ExecutionPolicy const& policy)
         {
@@ -3726,7 +3762,12 @@ public:
                                 thread_local std::vector<char> to;
                                 std::uint64_t const n = kept.bytes(k) >> int(kept.wide);
                                 codes.resize(n);
-                                for (std::uint64_t at = 0; at < n; at += block_size) depths(s, k * CHUNK + at, std::span(codes).subspan(at, std::min(block_size, n - at)));
+                                for (std::uint64_t at = 0; at < n; at += block_size) {
+                                        std::uint64_t const lo = k * CHUNK + at;
+                                        std::span const out = std::span(codes).subspan(at, std::min(block_size, n - at));
+                                        if (one_ && s == 1) cut_.for_each_held(slice_, lo, lo + out.size(), [&](std::uint64_t i, std::uint64_t held) { depths(s, held, out.subspan(i - lo, 1)); });
+                                        else depths(s, lo, out);
+                                }
                                 if (!depths_) for (std::uint16_t& d : codes) d = std::uint16_t(wdl_of(from_depth(d)) + 2);
                                 auto* const bytes = reinterpret_cast<std::uint8_t*>(codes.data());
                                 if (!kept.wide) for (std::uint64_t i = 0; i < n; ++i) bytes[i] = std::uint8_t(codes[i]);
@@ -3747,10 +3788,11 @@ public:
         std::uint16_t at(int, std::uint64_t) const override { std::abort(); }
         std::uint16_t read(int side, Pos const& p) const override
         {
+                if (one_ && side == 1) return read(0, mirror(p));
                 slices::Slot at = first(p);
-                at.index += cut_.king_index(p);
+                if (current_ && one_ && at.slice != slice_ && at.slice == cut_.mirrored(slice_)) return current_->at(1, at.index + cut_.held_king_index(mirror(p)));    // the mirror image, with Black to move
+                at.index += cut_.held_king_index(p);
                 if (current_ && at.slice == slice_) return current_->at(side, at.index);
-                if (current_ && one_ && at.slice == cut_.mirrored(slice_)) return current_->at(1, at.index);    // the mirror image, with Black to move
                 Kept const& kept = kept_[std::size_t(side)][at.slice];
                 if (kept.size == 0) { std::cerr << "a slice asked for before it is solved: " << fen_of(p) << std::endl; std::abort(); }
                 std::uint64_t const k = at.index / CHUNK, i = at.index % CHUNK;
@@ -3824,18 +3866,24 @@ bool build_slices(std::string const& dir, Material c, std::pair<std::uint64_t, s
                 t_solve += seconds_since(t);
                 auto lap = std::chrono::steady_clock::now();
                 auto const timed = [&](double& sum) { sum += seconds_since(lap); lap = std::chrono::steady_clock::now(); };
-                auto const* const bytes = dynamic_cast<ByteSink const*>(sink.get());
+                auto* const bytes = dynamic_cast<ByteSink*>(sink.get());
                 auto const* const cells = dynamic_cast<wdl::Sink const*>(sink.get());
                 if (bytes && bytes->beyond()) { std::cerr << "a depth beyond the last escape token" << std::endl; return false; }
                 auto const depths = [&](int s, std::uint64_t lo, std::span<std::uint16_t> out) { if (bytes) bytes->depths(s, lo, out); else cells->depths(s, lo, out); };
+                auto const held = [&](int s, std::uint64_t lo, std::span<std::uint16_t> out) { if (bytes) bytes->held_depths(s, lo, out); else cells->held_depths(s, lo, out); };
                 SubTables st;
                 std::array<Counts, 2> found;
                 for (int s = 0; s < part.sides(); ++s) {
-                        DepthCounts const per_depth = depth_counts(part, s, depths, policy);
+                        DepthCounts const per_depth = depth_counts(part, s, held, policy);
                         for (std::size_t d = 1; d < DEPTHS; ++d) if (per_depth[d] != 0) found[std::size_t(s)].emplace_hint(found[std::size_t(s)].end(), from_depth(int(d)), std::int64_t(per_depth[d]));
                         for (auto const& [value, m] : found[std::size_t(s)]) counts[one ? 0 : std::size_t(s)][value] += m;
                 }
                 timed(t_count);
+                int most = 0;
+                for (auto const& side : found) if (!side.empty()) for (std::uint16_t const v : side | std::views::keys) most = std::max(most, to_depth(v));
+                done.keep(part, held, most, policy);
+                if (bytes) bytes->to_file_order(policy);
+                timed(t_kept);
                 dep_sub_tables(part, depths, policy, st);
                 timed(t_dep);
                 if (st.depths != found) { std::cerr << probe_name(c) << ": the depths of a slice differ from those counted" << std::endl; return false; }
@@ -3845,10 +3893,6 @@ bool build_slices(std::string const& dir, Material c, std::pair<std::uint64_t, s
                 timed(t_final);
                 if (g_write_stats) longest_of_slice(part, one, found, depths, policy, stats);
                 timed(t_count);
-                int most = 0;
-                for (auto const& side : found) if (!side.empty()) for (std::uint16_t const v : side | std::views::keys) most = std::max(most, to_depth(v));
-                done.keep(part, depths, most, policy);
-                timed(t_kept);
                 files.add(n, std::move(st));
                 timed(t_write);
         }
