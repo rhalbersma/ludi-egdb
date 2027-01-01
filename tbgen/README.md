@@ -44,7 +44,10 @@ and `ver_<m>`, interleaved: a material's ver is scheduled as soon as its probe f
   materials whose probe files equal their dependency files in the same way, so by induction it finds the dependency file's value.
 * **A gen builds only on verified files**: it waits for the vers of the materials its moves lead into. A dependency file is
   intermediate: the Snakefile (Snakemake `temp`) removes it once the material's own ver and the gens and vers of every
-  material that reads it are done (`--notemp` keeps them). `dep=0` (or `EGDB_DEP=0` for the programs) gives the
+  material that reads it are done (`--notemp` keeps them). Of a dtz, dtc, wdl or wdlk the program `tbgen` writes and
+  reads none unless `EGDB_DEP=1` (the Snakefile's `dep=1` sets it): a move out of a material then needs only an outcome, which the
+  final `.wdl` gives, a capture position's as the best of its captures. That writes about half as many bytes and takes no longer, as long as the
+  files it looks in fit in memory. `dep=0` (or `EGDB_DEP=0` for the programs) gives the
   earlier pipeline: the gens read the `.dtm` files, resolving a capture position through its captures, recursively,
   and ver rebuilds the material from its `.dtm` file; `ver=0` skips ver, only with `dep=0`.
 * Measured on `10-05-05-00-05` and `11-05-06-00-06` (3 threads): gen + ver 40 s and 53 s with the `.dtm` files,
@@ -365,8 +368,8 @@ At the end −3 is a loss, +3 a win and the rest a draw.
 tbgen build <dir> wp bp wm bm wdl [threads=N] [mem=MB]
 ```
 
-It writes `wdl/<name>.wdl`, byte for byte the file of a dtm build, and the dependency file `depw/<name>.depw`, and reads nothing but
-dependency files. It stops and resumes, and solves in parts (`tempi`, `configuration`), as the others do. Not there yet: a ver, and a try
+It writes `wdl/<name>.wdl`, byte for byte the file of a dtm build, and reads nothing but the `.wdl` files of the other materials (with
+`EGDB_DEP=1` it writes the dependency file `depw/<name>.depw` too, and reads only those). It stops and resumes, and solves in parts (`tempi`, `configuration`), as the others do. Not there yet: a ver, and a try
 with `configure` and the Snakefile. Of Frisian draughts see the next section. Writing the files takes more
 memory than solving: RePair needs about two bytes per position of a side.
 
@@ -420,7 +423,7 @@ tbgen build <dir> wp bp wm bm wdlk        (the K-move rule)
 
 * **`wdl` of Frisian draughts** counts no plies: only two kings against one has a limit, and the others get their C and B from the materials they lead to. Two
   kings against one is taken from its dtm, which has to be in the store, with the dtm of the materials it leads to (one king against one).
-* **`wdlk`** gives the outcomes of the dtz: `wdlk/<name>.wdlk` and `depk/<name>.depk`, byte for byte those of a dtz build. A win or a loss can go beyond 2K plies in the
+* **`wdlk`** gives the outcomes of the dtz: `wdlk/<name>.wdlk` (with `EGDB_DEP=1` also `depk/<name>.depk`), byte for byte those of a dtz build. A win or a loss can go beyond 2K plies in the
   material itself, so round 1 counts: pass p acts on what is new in p − 1 plies (early) and in p (late), as the dtz does, and it ends at 2K. A win beyond that is "at
   least C", and a loss beyond it a candidate of round 2.
 
