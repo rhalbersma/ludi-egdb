@@ -2421,8 +2421,7 @@ std::uint64_t input_room(MemoryNeed const& need)
 std::uint64_t g_slice = 0;                                      // the most positions of a slice and side to move, about (0: no slices)
 
 // The same for a build in slices: the largest slice's values and what compressing it takes, the solver's tables of a configuration per
-// thread, and what stays of every slice until the files are written: its sub-tables and its chunks for the lookups (0.15 bytes a
-// position in all with three pieces against three)
+// thread, and the grammars and indexes of the files. What later slices ask for has the memory left over, or a scratch file
 std::uint64_t slices_largest(slices::Slices const& cut)
 {
         std::uint64_t largest = 0;
@@ -2433,9 +2432,9 @@ std::uint64_t slices_need(Material c, slices::Slices const& cut)
 {
         std::uint64_t const largest = slices_largest(cut);
         std::uint64_t const values = only_outcomes() ? 2 * wdl::bytes_of(largest) : 2 * largest;
-        std::uint64_t const tables = 2 * std::uint64_t(g_threads) * mat_index(c).kings(), kept = std::uint64_t(sides(c)) * mat_index(c).size / 5;
+        std::uint64_t const tables = 2 * std::uint64_t(g_threads) * mat_index(c).kings(), indexes = 2 * std::uint64_t(sides(c)) * mat_index(c).size / 500;
         std::uint64_t const writing = ((96 + 64 * std::uint64_t(std::max(1u, std::thread::hardware_concurrency()))) << 20) + 2 * largest + largest / 4;
-        return FIXED_BYTES + values + std::max(tables + 2 * largest, writing) + kept;       // (2 x: unpacked chunks of earlier slices)
+        return FIXED_BYTES + values + std::max(tables + 2 * largest, writing) + indexes;       // (2 x: unpacked chunks of earlier slices)
 }
 
 // Before anything is solved: whether the machine has the memory a build needs, its inputs aside, which are mapped files that the system
@@ -2447,7 +2446,7 @@ bool fits(Material c, std::uint64_t need, bool sliced)
         std::cerr << probe_name(c) << " does not fit in memory: it needs about " << thousands(to_mb(need)) << " MB, and this machine has " << thousands(to_mb(memory)) << " MB. ";
         std::uint64_t const room = memory / 2 > FIXED_BYTES ? (memory / 2 - FIXED_BYTES) / 5 : 0;
         if (mat_index(c).kings() > room) std::cerr << "One placement of its men alone takes too much, so slices do not help";
-        else if (sliced && g_slice <= room) std::cerr << "Its compressed values alone take too much";
+        else if (sliced && g_slice <= room) std::cerr << "The indexes of its files alone take too much";
         else std::cerr << "Build it in " << (sliced ? "smaller " : "") << "slices: slice=" << room / 1'000'000 * 1'000'000;
         std::cerr << std::endl;
         return false;
@@ -2624,7 +2623,7 @@ void dep_sub_tables(slices::Part const& part, Depths const& depths, ExecutionPol
 int kept_side(SubTables const& st);
 template<class Depths, class ExecutionPolicy>
 void probe_sub_tables(slices::Part const& part, Depths const& depths, ExecutionPolicy const& policy, SubTables& out);
-FileBytes write_files(std::string const& dir, Material c, std::span<SubTables const> parts, slices::Slices const* cut = nullptr);
+FileBytes write_files(std::string const& dir, Material c, SubTables const& st);
 void open_inputs(std::string const& dir, Material c);
 template<class ExecutionPolicy>
 void flatten_inputs(Material c, ExecutionPolicy const& policy);
@@ -2691,256 +2690,8 @@ void solve_waves(std::vector<Group> const& groups, std::vector<std::size_t>& tod
 
 slices::Slices const& slices_of(Material m, std::pair<std::uint64_t, std::uint64_t> const& buckets);    // (below)
 
-// The slices that are done, for the man moves from the later ones into them. They are kept in memory in chunks, lightly compressed,
-// with the plies where a man move does not end the count and as outcomes where it does. The first lookup in a chunk
-// unpacks it, and it stays so until there is no more room: the man moves of a configuration lead into a few others only, so its
-// lookups are reads of plain memory. The slice being solved has its values in its own sink
-class SolvedSlices final : public DepthSink<std::uint16_t>
-{
-        static constexpr std::uint64_t CHUNK = 8 * block_size;  // positions
-        struct Kept {
-                std::uint64_t size = 0;
-                bool wide = false;                              // two bytes a position
-                std::vector<std::vector<char>> packed;
-                std::vector<std::atomic<std::uint8_t*>> raw;    // the unpacked ones
-
-                std::uint64_t bytes(std::uint64_t k) const { return (std::min(size, (k + 1) * CHUNK) - k * CHUNK) << int(wide); }
-        };
-        slices::Slices const& cut_;
-        bool one_, depths_;
-        std::array<std::vector<Kept>, 2> kept_;                 // per side to move and slice
-        DepthSink<std::uint16_t> const* current_ = nullptr;
-        std::uint64_t slice_ = 0, room_ = 0;
-        std::uint64_t const build_ = [] { static std::uint64_t builds = 0; return ++builds; }();
-        mutable std::atomic<std::uint64_t> unpacked_ = 0, times_ = 0;
-
-        // where the positions with the men of p begin. The man moves of a configuration lead into a few others, each asked for by every
-        // placement of the kings: a thread remembers the last ones
-        slices::Slot first(Pos const& p) const
-        {
-                struct Seen {
-                        std::uint64_t build = 0;
-                        std::array<bitboard, 2> men{};
-                        int stm = 0;
-                        slices::Slot at{};
-                };
-                thread_local std::array<Seen, 64> seen;
-                std::uint64_t h = std::uint64_t(p.stm);
-                for (bitboard const& men : p.m) for (int b = 0; b < BLOCKS; ++b) h = (h ^ block_bits(men, b)) * 0x9E3779B97F4A7C15u;
-                Seen& s = seen[h >> 58];
-                if (s.build != build_ || s.stm != p.stm || s.men[0] != p.m[0] || s.men[1] != p.m[1]) s = { build_, { p.m[0], p.m[1] }, p.stm, cut_.first(p) };
-                return s.at;
-        }
-
-        std::uint8_t const* unpack(Kept const& kept, std::uint64_t k) const
-        {
-                std::uint64_t const n = kept.bytes(k);
-                auto mine = std::make_unique_for_overwrite<std::uint8_t[]>(n);
-                if (zdecompress(mine.get(), n, kept.packed[k].data(), kept.packed[k].size()) != n) { std::cerr << "zstd: a chunk of a slice does not unpack" << std::endl; std::abort(); }
-                times_.fetch_add(1, std::memory_order_relaxed);
-                std::uint8_t* found = nullptr;                  // two threads may unpack the same: the first one's stays
-                if (!const_cast<std::atomic<std::uint8_t*>&>(kept.raw[k]).compare_exchange_strong(found, mine.get(), std::memory_order_acq_rel, std::memory_order_acquire)) return found;
-                unpacked_.fetch_add(n, std::memory_order_relaxed);
-                return mine.release();
-        }
-        void forget()
-        {
-                for (auto& side : kept_) for (Kept& kept : side) for (auto& raw : kept.raw) delete[] raw.exchange(nullptr, std::memory_order_relaxed);
-                unpacked_ = 0;
-        }
-
-public:
-        // room: the bytes the unpacked chunks may take before they are let go
-        SolvedSlices(slices::Slices const& cut, bool one, std::uint64_t room) : cut_(cut), one_(one), depths_(!(only_outcomes() || man_moves_end_count())), room_(room)
-        {
-                for (int s = 0; s < (one ? 1 : 2); ++s) kept_[std::size_t(s)].resize(cut.number());
-        }
-        SolvedSlices(SolvedSlices const&) = delete;
-        SolvedSlices& operator=(SolvedSlices const&) = delete;
-        ~SolvedSlices() { forget(); }
-
-        std::uint64_t times() const { return times_; }
-        std::uint64_t packed_bytes() const
-        {
-                std::uint64_t n = 0;
-                for (auto const& side : kept_) for (Kept const& kept : side) for (auto const& p : kept.packed) n += p.size();
-                return n;
-        }
-        void solving(std::uint64_t slice, DepthSink<std::uint16_t> const& sink) { slice_ = slice; current_ = &sink; }
-        // no lookup is under way: let go of the unpacked chunks if they take too much
-        void tidy() { if (unpacked_ > room_) forget(); }
-
-        // The slice is done: its depths, by side to move. most: the largest of them
-        template<class Depths, class ExecutionPolicy>
-        void keep(slices::Part const& part, Depths const& depths, int most, ExecutionPolicy const& policy)
-        {
-                for (int s = 0; s < part.sides(); ++s) {
-                        // Black to move in a one-sided material: White to move in the slice of the mirror images
-                        Kept& kept = one_ && s == 1 ? kept_[0][cut_.mirrored(slice_)] : kept_[std::size_t(s)][slice_];
-                        kept.size = part.size();
-                        kept.wide = depths_ && most > 255;
-                        std::uint64_t const chunks = (kept.size + CHUNK - 1) / CHUNK;
-                        kept.packed.resize(chunks);
-                        kept.raw = std::vector<std::atomic<std::uint8_t*>>(chunks);
-                        auto const numbers = std::views::iota(std::uint64_t(0), chunks);
-                        std::for_each(policy, numbers.begin(), numbers.end(), [&](std::uint64_t k) {
-                                thread_local std::vector<std::uint16_t> codes;
-                                thread_local std::vector<char> to;
-                                std::uint64_t const n = kept.bytes(k) >> int(kept.wide);
-                                codes.resize(n);
-                                for (std::uint64_t at = 0; at < n; at += block_size) depths(s, k * CHUNK + at, std::span(codes).subspan(at, std::min(block_size, n - at)));
-                                if (!depths_) for (std::uint16_t& d : codes) d = std::uint16_t(wdl_of(from_depth(d)) + 2);
-                                auto* const bytes = reinterpret_cast<std::uint8_t*>(codes.data());
-                                if (!kept.wide) for (std::uint64_t i = 0; i < n; ++i) bytes[i] = std::uint8_t(codes[i]);
-                                to.resize(ZSTD_compressBound(kept.bytes(k)));
-                                std::size_t const r = zcompress(to.data(), to.size(), bytes, kept.bytes(k), 1);
-                                if (ZSTD_isError(r)) { std::cerr << "zstd: " << ZSTD_getErrorName(r) << std::endl; std::abort(); }
-                                kept.packed[k].assign(to.begin(), to.begin() + std::ptrdiff_t(r));
-                        });
-                }
-                current_ = nullptr;
-        }
-        void begin_group(std::size_t, Group const&) override {}
-        void end_group() override {}
-        void put(int, std::uint64_t, Pos const&, std::uint16_t) override { std::abort(); }
-        std::uint16_t at(int, std::uint64_t) const override { std::abort(); }
-        std::uint16_t read(int side, Pos const& p) const override
-        {
-                slices::Slot at = first(p);
-                at.index += cut_.king_index(p);
-                if (current_ && at.slice == slice_) return current_->at(side, at.index);
-                if (current_ && one_ && at.slice == cut_.mirrored(slice_)) return current_->at(1, at.index);    // the mirror image, with Black to move
-                Kept const& kept = kept_[std::size_t(side)][at.slice];
-                if (kept.size == 0) { std::cerr << "a slice asked for before it is solved: " << fen_of(p) << std::endl; std::abort(); }
-                std::uint64_t const k = at.index / CHUNK, i = at.index % CHUNK;
-                std::uint8_t const* raw = kept.raw[k].load(std::memory_order_acquire);
-                if (!raw) raw = unpack(kept, k);
-                if (!depths_) return wdl::value(Outcome(int(raw[i]) - 2));
-                return from_depth(kept.wide ? reinterpret_cast<std::uint16_t const*>(raw)[i] : raw[i]);
-        }
-};
-
-// gen of a material in slices (src/slices.hpp), by configuration of the men: each is solved, compressed and forgotten before
-// the next, so what it takes in memory is a slice and the files. The values are those of a build of the whole
 template<class ExecutionPolicy>
-bool build_slices(std::string const& dir, Material c, std::pair<std::uint64_t, std::uint64_t> const& buckets, ExecutionPolicy const& policy)
-{
-        auto const t0 = std::chrono::steady_clock::now();
-        MatIndex const& mi = mat_index(c);
-        bool const one = one_sided(c);
-        slices::Slices const& cut = slices_of(c, buckets);
-        if (!fits(c, slices_need(c, cut), true)) return false;
-        std::cout << "slices: " << thousands(cut.number()) << ", " << buckets.first << " of White's men x " << buckets.second << " of Black's" << std::endl;
-        g_dir = dir;
-        open_inputs(dir, c);
-        g_current = c;
-        g_frozen = true;
-        g_inputs.open(c);
-        g_stats = {};
-        Granularity const granularity = std::exchange(g_granularity, Granularity::configuration);      // a man move leaves its group
-        std::uint64_t const room = 2 * slices_largest(cut);
-        SolvedSlices done(cut, one, room);
-        g_sink = &done;
-        std::vector<SubTables> parts(cut.number());
-        std::array<SideStats, 2> stats;
-        std::array<Counts, 2> counts;
-        double t_solve = 0, t_count = 0, t_dep = 0, t_final = 0, t_kept = 0;
-        std::uint64_t largest = 0, left_out = 0;
-        reset_peak_rss();
-        write_log_head();
-        for (std::uint64_t n = 0; n < cut.number(); ++n) {
-                if (one && cut.mirrored(n) < n) continue;               // solved with its mirror image
-                auto const t = std::chrono::steady_clock::now();
-                slices::Part const part{ .mi = &mi, .one = one && cut.mirrored(n) == n, .slices = &cut, .slice = n };
-                std::uint64_t const size = part.size();
-                largest = std::max(largest, size);
-                std::unique_ptr<DepthSink<std::uint16_t>> sink;
-                if (only_outcomes()) sink = wdl::make_sink(part);
-                else sink = std::make_unique<ByteSink>(part);
-                done.solving(n, *sink);
-                std::vector<Group> groups(cut.configurations(n));
-                for (std::uint64_t u = 0; u < groups.size(); ++u) {
-                        Group& g = groups[u];
-                        Pos p;
-                        g.mi = &mi; g.K = g.P = mi.kings(); g.count = 1; g.only = cut.men(n, u);
-                        mi.place(g.only, 0, 1, p);
-                        g.white = white_tempo(p.m[0]);
-                        g.distance = g.white + black_tempo(p.m[1]);
-                }
-                std::ranges::sort(groups, {}, &Group::only);            // the men index: a build order
-                if (part.one) pair_twins(groups);
-                std::vector<std::size_t> todo;
-                for (std::size_t k = 0; k < groups.size(); ++k) if (!solved_with_twin(groups[k], k)) todo.push_back(k);
-                solve_waves(groups, todo, policy, 2 * std::uint64_t(g_threads - 1) * mi.kings() <= size, [&](std::size_t k, auto const& how, bool alone) {
-                        Group& g = groups[k];
-                        g.load();
-                        sink->begin_group(k, g);
-                        solve_group(g, *sink, how, alone);
-                        sink->end_group();
-                        g.release();
-                }, [&] { done.tidy(); });
-                t_solve += seconds_since(t);
-                auto lap = std::chrono::steady_clock::now();
-                auto const timed = [&](double& sum) { sum += seconds_since(lap); lap = std::chrono::steady_clock::now(); };
-                auto const* const bytes = dynamic_cast<ByteSink const*>(sink.get());
-                auto const* const cells = dynamic_cast<wdl::Sink const*>(sink.get());
-                if (bytes && bytes->beyond()) { std::cerr << "a depth beyond the last escape token" << std::endl; return false; }
-                auto const depths = [&](int s, std::uint64_t lo, std::span<std::uint16_t> out) { if (bytes) bytes->depths(s, lo, out); else cells->depths(s, lo, out); };
-                SubTables& st = parts[n];
-                std::array<Counts, 2> found;
-                for (int s = 0; s < part.sides(); ++s) {
-                        DepthCounts const per_depth = depth_counts(part, s, depths, policy);
-                        for (std::size_t d = 1; d < DEPTHS; ++d) if (per_depth[d] != 0) found[std::size_t(s)].emplace_hint(found[std::size_t(s)].end(), from_depth(int(d)), std::int64_t(per_depth[d]));
-                        for (auto const& [value, m] : found[std::size_t(s)]) counts[one ? 0 : std::size_t(s)][value] += m;
-                }
-                timed(t_count);
-                dep_sub_tables(part, depths, policy, st);
-                timed(t_dep);
-                if (st.depths != found) { std::cerr << probe_name(c) << ": the depths of a slice differ from those counted" << std::endl; return false; }
-                st.kept = -1;                                           // the side to keep is chosen for all of them together
-                probe_sub_tables(part, depths, policy, st);
-                left_out += st.left_out;
-                timed(t_final);
-                if (g_write_stats) longest_of_slice(part, one, found, depths, policy, stats);
-                timed(t_count);
-                int most = 0;
-                for (auto const& side : found) if (!side.empty()) for (std::uint16_t const v : side | std::views::keys) most = std::max(most, to_depth(v));
-                done.keep(part, depths, most, policy);
-                timed(t_kept);
-        }
-        g_inputs.close();
-        g_sink = nullptr;
-        g_frozen = false;
-        g_granularity = granularity;
-        if (!one && !only_outcomes()) {                         // the side whose depths take less, as of a whole material
-                std::array<std::uint64_t, 2> bytes{};
-                for (SubTables const& st : parts) for (std::size_t s : { 0, 1 }) bytes[s] += sub_table_bytes(st.t[1][s]);
-                for (SubTables& st : parts) st.kept = int(bytes[1] < bytes[0]);
-        }
-        if (g_write_stats) {
-                for (int s = 0; s < sides(c); ++s) {
-                        SideStats& S = stats[std::size_t(s)];
-                        S.draws = mi.size;
-                        for (auto const& [value, n] : counts[std::size_t(s)]) {
-                                auto& v = is_win(value) ? S.win : S.loss;
-                                v.resize(std::size_t(plies(value)) + 1, 0);
-                                v.back() = std::uint64_t(n);
-                                S.draws -= std::uint64_t(n);
-                        }
-                }
-                write_stats_file(dir, c, mi, stats);
-        }
-        FileBytes const fb = write_files(dir, c, parts, &cut);
-        std::uint64_t const positions = 2 * mi.size;
-        double const sec = seconds_since(t0);
-        std::cout << "material " << probe_name(c) << " " << metric_name() << " in slices: " << thousands(mi.men) << " configurations, " << thousands(positions) << " positions, the largest slice " << thousands(largest)
-                  << " a side, peak RSS " << thousands(peak_rss_mb()) << " MB, " << duration(sec) << std::endl;
-        std::cout << "probe files " << (only_outcomes() ? std::string() : probe_path(dir, c, DEPTH) + " " + thousands(fb.bytes[1]) + " bytes, ") << probe_path(dir, c, WDL) << " " << thousands(fb.bytes[2]) << " bytes ("
-                  << thousands(left_out) << " capture positions left out): solve " << duration(t_solve) << ", counts " << duration(t_count) << ", dependency tables " << duration(t_dep) << ", probe files " << duration(t_final)
-                  << ", kept for later slices " << duration(t_kept) << " (" << thousands(done.packed_bytes()) << " bytes, " << thousands(done.times()) << " times a chunk unpacked)" << std::endl;
-        print_stats(c, positions, mi.men, sec);
-        return true;
-}
+bool build_slices(std::string const& dir, Material c, std::pair<std::uint64_t, std::uint64_t> const& buckets, ExecutionPolicy const& policy);
 
 // gen of material c: its values in memory (the 8-bit sink; group files at rung 1), the materials its moves lead into
 // read from their .dtm files, then its two probe files from the values in memory. No files besides the probe files
@@ -3117,7 +2868,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         }
         probe_sub_tables(whole_of(c), depths, policy, st);
         if (g_dep && exits_end_count()) st.kept = kept_side(st);
-        FileBytes const fb = write_files(dir, c, std::span(&st, 1));
+        FileBytes const fb = write_files(dir, c, st);
         if (saved) { saved->finished(); saved->remove(); g_checkpoint = nullptr; }
         double const t_write = seconds_since(tw);
         std::uint64_t const peak_write = peak_rss_mb();
@@ -3348,15 +3099,30 @@ std::uint64_t xxh64_pages(std::uint8_t const* p, std::size_t n)
         return h.result();
 }
 
+// of a whole probe file but its last 8 bytes; of one with its front part last, whose header is known last: the header after the rest
+std::uint64_t probe_file_hash(std::span<std::uint8_t const> bytes)
+{
+        if (std::memcmp(bytes.data(), sl::PACK_MAGIC_LAST, 8) != 0) return xxh64_pages(bytes.data(), bytes.size());
+        boost::hash2::xxhash_64 h;
+        for (std::size_t off = sizeof(sl::PackHeader); off < bytes.size(); off += 4096) h.update(bytes.data() + off, std::min<std::size_t>(4096, bytes.size() - off));
+        h.update(bytes.data(), sizeof(sl::PackHeader));
+        return h.result();
+}
+
+void set_tag(sl::PackHeader& h, int kind)
+{
+        std::string const tag = probe_tag(kind);
+        if (tag.size() >= sizeof h.unused) { std::cerr << "the tag " << tag << " does not fit the header" << std::endl; std::exit(1); }
+        std::memset(h.unused, 0, sizeof h.unused);
+        std::memcpy(h.unused, tag.data(), tag.size());
+}
+
 // the bytes of a probe file (syzygy_layouts' format): the tag in the header, the XXH64 after the end
 void seal_probe_file(std::vector<std::uint8_t>& bytes, int kind)
 {
         sl::PackHeader h;
         std::memcpy(&h, bytes.data(), sizeof h);
-        std::string const tag = probe_tag(kind);
-        if (tag.size() >= sizeof h.unused) { std::cerr << "the tag " << tag << " does not fit the header" << std::endl; std::exit(1); }
-        std::memset(h.unused, 0, sizeof h.unused);
-        std::memcpy(h.unused, tag.data(), tag.size());
+        set_tag(h, kind);
         bytes.resize(xstd::align_up(bytes.size(), std::size_t(4096)), 0);   // the last page whole: its CRC covers the zeros after its data
         h.file_bytes = bytes.size() + 8;
         std::memcpy(bytes.data(), &h, sizeof h);
@@ -3655,37 +3421,466 @@ int kept_side(SubTables const& st) { return st.t[1].size() == 2 ? int(sub_table_
 
 // the files of material c from their sub-tables (those built): each the sub-tables concatenated (syzygy_layouts' pack),
 // the tag in the header, the XXH64 after the end (seal_probe_file); written to <path>.part, then renamed. A line in the log
-FileBytes write_files(std::string const& dir, Material c, std::span<SubTables const> parts, slices::Slices const* cut)
+FileBytes write_files(std::string const& dir, Material c, SubTables const& st)
 {
         auto const t = std::chrono::steady_clock::now();
         FileBytes out;
         std::string what;
         for (int k = 0; k < 3; ++k) {
+                auto const& tk = st.t[std::size_t(k)];
+                if (tk.empty()) continue;
                 std::vector<sl::PackItem> items;
-                std::uint64_t positions = 0;
-                for (std::uint64_t n = 0; n < parts.size(); ++n) {
-                        SubTables const& st = parts[n];
-                        auto const& tk = st.t[std::size_t(k)];
-                        for (std::uint64_t s = 0; s < tk.size(); ++s) {
-                                positions += cut ? cut->size(n) : mat_index(c).size;
-                                // Black to move in a slice of a one-sided material: White to move in the slice of its mirror images
-                                std::uint64_t const side = one_sided(c) && s == 1 ? 2 * cut->mirrored(n) : 2 * n + s;
-                                if (k != 1 || st.kept < 0 || int(s) == st.kept) items.push_back({ std::uint32_t(k == 2 ? 0 : 1), std::uint32_t(side), &tk[s] });
-                        }
-                }
-                if (items.empty()) continue;
-                std::ranges::sort(items, {}, [](sl::PackItem const& i) { return std::pair(i.side % 2, i.side); });
+                for (std::size_t s = 0; s < tk.size(); ++s)
+                        if (k != 1 || st.kept < 0 || int(s) == st.kept) items.push_back({ std::uint32_t(k == 2 ? 0 : 1), std::uint32_t(s), &tk[s] });
                 std::vector<std::uint8_t> bytes = sl::pack(items);
                 seal_probe_file(bytes, k);
                 write_bytes(probe_path(dir, c, k), bytes);
                 out.bytes[std::size_t(k)] = bytes.size();
                 what += std::string(what.empty() ? "" : ", ") + file_kind(k) + "/" + probe_name(c) + "." + file_kind(k) + " " + thousands(bytes.size()) + " bytes ("
-                        + std::format("{:.3f}", 8.0 * double(bytes.size()) / double(std::max<std::uint64_t>(positions, 1))) + " bits/pos, "
-                        + per_byte(positions, bytes.size()) + " pos/byte)";
+                        + std::format("{:.3f}", 8.0 * double(bytes.size()) / double(std::max<std::uint64_t>(tk.size() * mat_index(c).size, 1))) + " bits/pos, "
+                        + per_byte(tk.size() * mat_index(c).size, bytes.size()) + " pos/byte)";
         }
         std::printf("%s files: %s (the sub-tables concatenated, tagged, XXH64 at the end), %s\n", rtb::date_time().c_str(), what.c_str(), duration(seconds_since(t)).c_str());
         std::fflush(stdout);
         return out;
+}
+
+// A probe file written while its sub-tables are made, the front part last (syzygy_layouts/package.hpp): the pages of a sub-table go
+// to <path>.part and leave the memory; its grammar and its index, some thousandths of it, stay until finish()
+class GrowingFile
+{
+        std::string path_;
+        int kind_;
+        std::FILE* f_ = nullptr;
+        std::uint64_t at_ = 0;                                  // bytes written
+        boost::hash2::xxhash_64 hash_;
+        std::deque<std::pair<std::uint32_t, sl::Packed>> tables_;       // by side (SideTables' numbers)
+        std::vector<sl::PackEntry> entries_;
+
+        void write(std::uint8_t const* p, std::size_t n)
+        {
+                std::size_t const from = at_ == 0 ? sizeof(sl::PackHeader) : 0; // the header: hashed last
+                for (std::size_t off = from; off < n; off += 4096) hash_.update(p + off, std::min<std::size_t>(4096, n - off));
+                put(p, n);
+                at_ += n;
+        }
+        void put(std::uint8_t const* p, std::size_t n) { if (std::fwrite(p, 1, n, f_) != n) failed(); }
+        [[noreturn]] void failed() const { std::cerr << path_ << ": write failed" << std::endl; std::exit(1); }
+
+public:
+        GrowingFile(std::string path, int kind) : path_(std::move(path)), kind_(kind) {}
+        GrowingFile(GrowingFile const&) = delete;
+        GrowingFile& operator=(GrowingFile const&) = delete;
+        ~GrowingFile() { if (f_) { std::fclose(f_); std::error_code ec; std::filesystem::remove(path_ + ".part", ec); } }
+
+        void add(std::uint32_t side, sl::Packed&& table)
+        {
+                if (!f_) {
+                        std::filesystem::create_directories(std::filesystem::path(path_).parent_path());
+                        f_ = std::fopen((path_ + ".part").c_str(), "wb");
+                        if (!f_) failed();
+                        std::vector<std::uint8_t> const first(4096, 0);
+                        write(first.data(), first.size());
+                }
+                sl::Packed& p = tables_.emplace_back(side, std::move(table)).second;
+                sl::PackEntry& e = entries_.emplace_back(sl::entry_of({ std::uint32_t(kind_ == WDL ? 0 : 1), side, &p }));
+                if (p.is_const || p.pri.size() <= 1) return;
+                e.off[sl::SEC_DAT] = at_; e.len[sl::SEC_DAT] = sl::dat_bytes(p);
+                std::fill(p.dat.begin() + std::ptrdiff_t(sl::dat_bytes(p)), p.dat.end(), std::uint8_t(0));
+                p.dat.resize(xstd::align_up(std::size_t(sl::dat_bytes(p)), std::size_t(4096)), 0);
+                write(p.dat.data(), p.dat.size());
+                p.dat = {};
+        }
+        // the whole file on the disk under its name; its size
+        std::uint64_t finish()
+        {
+                std::vector<std::size_t> order(tables_.size());
+                std::ranges::iota(order, std::size_t(0));
+                std::ranges::sort(order, {}, [&](std::size_t i) { return std::pair(tables_[i].first % 2, tables_[i].first); });
+                std::vector<sl::PackItem> items;
+                std::vector<sl::PackEntry> dir;
+                for (std::size_t const i : order) {
+                        items.push_back({ entries_[i].kind, tables_[i].first, &tables_[i].second });
+                        dir.push_back(entries_[i]);
+                }
+                sl::PackHeader h{};
+                std::vector<std::uint8_t> const last = sl::last_part(at_, items, std::move(dir), h);
+                write(last.data(), last.size());
+                set_tag(h, kind_);
+                h.file_bytes = at_ + sl::LAST_TRAILER;
+                hash_.update(&h, sizeof h);
+                std::uint64_t const x = hash_.result();
+                std::array<std::uint8_t, sl::LAST_TRAILER> le;
+                for (std::size_t k = 0; k < le.size(); ++k) le[k] = std::uint8_t(x >> (8 * k));
+                put(le.data(), le.size());
+                std::rewind(f_);
+                put(reinterpret_cast<std::uint8_t const*>(&h), sizeof h);
+                if (std::fclose(std::exchange(f_, nullptr)) != 0 || !checkpoint::Checkpoint::publish(path_ + ".part", path_)) failed();
+                return h.file_bytes;
+        }
+};
+
+// The files of a material in slices. The .dtm keeps one side to move, the one that takes less: which one is decided when both
+// together take DECIDE bytes, so no page of the other is written
+class SliceFiles
+{
+        static constexpr std::uint64_t DECIDE = std::uint64_t(64) << 20;
+        Material c_;
+        slices::Slices const& cut_;
+        bool choose_;
+        int kept_ = -1;
+        std::array<std::uint64_t, 2> bytes_{};                  // of the .dtm, while undecided
+        std::vector<std::pair<std::uint32_t, sl::Packed>> waiting_;
+        std::array<std::optional<GrowingFile>, 3> files_;
+
+        void decide()
+        {
+                kept_ = int(bytes_[1] < bytes_[0]);
+                for (auto& [side, table] : waiting_) if (int(side % 2) == kept_) files_[1]->add(side, std::move(table));
+                waiting_.clear();
+        }
+
+public:
+        SliceFiles(std::string const& dir, Material c, slices::Slices const& cut) : c_(c), cut_(cut), choose_(!one_sided(c) && !only_outcomes())
+        {
+                for (int k = 0; k < 3; ++k) files_[std::size_t(k)].emplace(probe_path(dir, c, k), k);
+        }
+        void add(std::uint64_t slice, SubTables&& st)
+        {
+                for (std::size_t k = 0; k < 3; ++k)
+                        for (std::size_t s = 0; s < st.t[k].size(); ++s) {
+                                // Black to move in a slice of a one-sided material: White to move in the slice of its mirror images
+                                auto const side = std::uint32_t(one_sided(c_) && s == 1 ? 2 * cut_.mirrored(slice) : 2 * slice + s);
+                                if (k != 1 || !choose_ || kept_ == int(s)) files_[k]->add(side, std::move(st.t[k][s]));
+                                else if (kept_ < 0) { bytes_[s] += sub_table_bytes(st.t[k][s]); waiting_.emplace_back(side, std::move(st.t[k][s])); }
+                        }
+                if (choose_ && kept_ < 0 && bytes_[0] + bytes_[1] >= DECIDE) decide();
+        }
+        FileBytes finish()
+        {
+                if (choose_ && kept_ < 0) decide();
+                FileBytes out;
+                for (std::size_t k = 0; k < 3; ++k) if (k != 1 || !only_outcomes()) out.bytes[k] = files_[k]->finish();
+                return out;
+        }
+};
+
+// ---- a material in slices
+
+// The slices that are done, for the man moves from the later ones into them. They are kept in memory in chunks, lightly compressed,
+// with the plies where a man move does not end the count and as outcomes where it does. The first lookup in a chunk
+// unpacks it, and it stays so until there is no more room: the man moves of a configuration lead into a few others only, so its
+// lookups are reads of plain memory. The slice being solved has its values in its own sink
+class SolvedSlices final : public DepthSink<std::uint16_t>
+{
+        static constexpr std::uint64_t CHUNK = 8 * block_size;  // positions
+        struct Kept {
+                std::uint64_t size = 0;
+                bool wide = false;                              // two bytes a position
+                std::vector<std::vector<char>> packed;
+                std::vector<std::pair<std::uint64_t, std::size_t>> on_disk;     // or, moved to the scratch file, where they are and their bytes
+                mutable std::atomic<std::uint64_t> used = 0;    // the last slice that asked for it
+                std::vector<std::atomic<std::uint8_t*>> raw;    // the unpacked ones
+
+                std::uint64_t bytes(std::uint64_t k) const { return (std::min(size, (k + 1) * CHUNK) - k * CHUNK) << int(wide); }
+        };
+        slices::Slices const& cut_;
+        bool one_, depths_;
+        std::array<std::vector<Kept>, 2> kept_;                 // per side to move and slice
+        DepthSink<std::uint16_t> const* current_ = nullptr;
+        std::uint64_t slice_ = 0, room_ = 0, packed_room_ = 0;
+        std::vector<std::uint64_t> last_;                       // per slice: the last one, as they are solved, that asks for it
+        std::optional<PositionalFile> scratch_;
+        std::uint64_t packed_ = 0, most_packed_ = 0, scratch_bytes_ = 0;
+        std::uint64_t const build_ = [] { static std::uint64_t builds = 0; return ++builds; }();
+        mutable std::atomic<std::uint64_t> unpacked_ = 0, times_ = 0;
+
+        // where the positions with the men of p begin. The man moves of a configuration lead into a few others, each asked for by every
+        // placement of the kings: a thread remembers the last ones
+        slices::Slot first(Pos const& p) const
+        {
+                struct Seen {
+                        std::uint64_t build = 0;
+                        std::array<bitboard, 2> men{};
+                        int stm = 0;
+                        slices::Slot at{};
+                };
+                thread_local std::array<Seen, 64> seen;
+                std::uint64_t h = std::uint64_t(p.stm);
+                for (bitboard const& men : p.m) for (int b = 0; b < BLOCKS; ++b) h = (h ^ block_bits(men, b)) * 0x9E3779B97F4A7C15u;
+                Seen& s = seen[h >> 58];
+                if (s.build != build_ || s.stm != p.stm || s.men[0] != p.m[0] || s.men[1] != p.m[1]) s = { build_, { p.m[0], p.m[1] }, p.stm, cut_.first(p) };
+                return s.at;
+        }
+
+        std::uint8_t const* unpack(Kept const& kept, std::uint64_t k) const
+        {
+                std::uint64_t const n = kept.bytes(k);
+                auto mine = std::make_unique_for_overwrite<std::uint8_t[]>(n);
+                thread_local std::vector<char> read;
+                std::span<char const> packed;
+                if (kept.on_disk.empty()) packed = kept.packed[k];
+                else {
+                        auto const [at, bytes] = kept.on_disk[k];
+                        read.resize(bytes);
+                        if (!scratch_->read_at(read.data(), bytes, at)) { std::cerr << "cannot read the scratch file of the slices" << std::endl; std::exit(1); }
+                        packed = read;
+                }
+                kept.used.store(slice_, std::memory_order_relaxed);
+                if (zdecompress(mine.get(), n, packed.data(), packed.size()) != n) { std::cerr << "zstd: a chunk of a slice does not unpack" << std::endl; std::abort(); }
+                times_.fetch_add(1, std::memory_order_relaxed);
+                std::uint8_t* found = nullptr;                  // two threads may unpack the same: the first one's stays
+                if (!const_cast<std::atomic<std::uint8_t*>&>(kept.raw[k]).compare_exchange_strong(found, mine.get(), std::memory_order_acq_rel, std::memory_order_acquire)) return found;
+                unpacked_.fetch_add(n, std::memory_order_relaxed);
+                return mine.release();
+        }
+        void forget()
+        {
+                for (auto& side : kept_) for (Kept& kept : side) for (auto& raw : kept.raw) delete[] raw.exchange(nullptr, std::memory_order_relaxed);
+                unpacked_ = 0;
+        }
+
+        static std::uint64_t bytes_of(Kept const& kept)
+        {
+                std::uint64_t n = 0;
+                for (auto const& p : kept.packed) n += p.size();
+                return n;
+        }
+        void drop(Kept& kept)
+        {
+                packed_ -= bytes_of(kept);
+                kept.packed = {};
+        }
+        // the packed chunks of a slice to the scratch file (in EGDB_SCRATCH, else the store)
+        void move_out(Kept& kept)
+        {
+                if (!scratch_) {
+                        auto f = PositionalFile::scratch(std::getenv("EGDB_SCRATCH") ? std::string(std::getenv("EGDB_SCRATCH")) : g_dir, "slices");
+                        if (!f) { std::cerr << f.error() << std::endl; std::exit(1); }
+                        scratch_.emplace(std::move(*f));
+                }
+                for (auto const& p : kept.packed) {
+                        if (!scratch_->write_at(p.data(), p.size(), scratch_bytes_)) { std::cerr << "cannot write the scratch file of the slices" << std::endl; std::exit(1); }
+                        kept.on_disk.emplace_back(scratch_bytes_, p.size());
+                        scratch_bytes_ += p.size();
+                }
+                drop(kept);
+        }
+        // when slice_ is solved: what no later slice asks for goes; of the rest what was not asked for longest is moved out, while it is too much
+        void make_room()
+        {
+                for (auto& side : kept_)
+                        for (std::uint64_t n = 0; n < side.size(); ++n)
+                                if (last_[n] <= slice_ && !(side[n].packed.empty() && side[n].on_disk.empty())) {
+                                        for (auto& raw : side[n].raw) if (auto const* const p = raw.exchange(nullptr, std::memory_order_relaxed)) { unpacked_ -= side[n].bytes(std::uint64_t(&raw - side[n].raw.data())); delete[] p; }
+                                        drop(side[n]);
+                                        side[n].on_disk = {};
+                                        side[n].size = 0;       // asked for again: an error
+                                }
+                while (packed_ > packed_room_) {
+                        Kept* oldest = nullptr;
+                        for (auto& side : kept_) for (Kept& kept : side) if (!kept.packed.empty() && (!oldest || kept.used < oldest->used)) oldest = &kept;
+                        move_out(*oldest);
+                }
+                most_packed_ = std::max(most_packed_, packed_);
+        }
+
+public:
+        // room: the bytes the unpacked chunks may take before they are let go; packed_room: the packed ones before they go to a scratch file
+        SolvedSlices(slices::Slices const& cut, bool one, std::uint64_t room, std::uint64_t packed_room)
+                : cut_(cut), one_(one), depths_(!(only_outcomes() || man_moves_end_count())), room_(room), packed_room_(packed_room), last_(cut.last_users())
+        {
+                for (int s = 0; s < (one ? 1 : 2); ++s) kept_[std::size_t(s)] = std::vector<Kept>(cut.number());
+                if (!one) return;                               // a slice is solved with its mirror image, when the first of the two is, and either asks
+                auto const direct = last_;
+                auto const solved = [&](std::uint64_t n) { return std::min(n, cut.mirrored(n)); };
+                // (a user's number bounds when it is solved, if not tightly)
+                for (std::uint64_t n = 0; n < last_.size(); ++n) last_[n] = std::max({ solved(n), direct[n], direct[cut.mirrored(n)] });
+        }
+        SolvedSlices(SolvedSlices const&) = delete;
+        SolvedSlices& operator=(SolvedSlices const&) = delete;
+        ~SolvedSlices() { forget(); }
+
+        std::uint64_t times() const { return times_; }
+        std::uint64_t most_packed() const { return most_packed_; }
+        std::uint64_t scratch_bytes() const { return scratch_bytes_; }
+        void solving(std::uint64_t slice, DepthSink<std::uint16_t> const& sink) { slice_ = slice; current_ = &sink; }
+        // no lookup is under way: let go of the unpacked chunks if they take too much
+        void tidy() { if (unpacked_ > room_) forget(); }
+
+        // The slice is done: its depths, by side to move. most: the largest of them
+        template<class Depths, class ExecutionPolicy>
+        void keep(slices::Part const& part, Depths const& depths, int most, ExecutionPolicy const& policy)
+        {
+                for (int s = 0; s < part.sides(); ++s) {
+                        // Black to move in a one-sided material: White to move in the slice of the mirror images
+                        Kept& kept = one_ && s == 1 ? kept_[0][cut_.mirrored(slice_)] : kept_[std::size_t(s)][slice_];
+                        kept.size = part.size();
+                        kept.wide = depths_ && most > 255;
+                        std::uint64_t const chunks = (kept.size + CHUNK - 1) / CHUNK;
+                        kept.packed.resize(chunks);
+                        kept.raw = std::vector<std::atomic<std::uint8_t*>>(chunks);
+                        auto const numbers = std::views::iota(std::uint64_t(0), chunks);
+                        std::for_each(policy, numbers.begin(), numbers.end(), [&](std::uint64_t k) {
+                                thread_local std::vector<std::uint16_t> codes;
+                                thread_local std::vector<char> to;
+                                std::uint64_t const n = kept.bytes(k) >> int(kept.wide);
+                                codes.resize(n);
+                                for (std::uint64_t at = 0; at < n; at += block_size) depths(s, k * CHUNK + at, std::span(codes).subspan(at, std::min(block_size, n - at)));
+                                if (!depths_) for (std::uint16_t& d : codes) d = std::uint16_t(wdl_of(from_depth(d)) + 2);
+                                auto* const bytes = reinterpret_cast<std::uint8_t*>(codes.data());
+                                if (!kept.wide) for (std::uint64_t i = 0; i < n; ++i) bytes[i] = std::uint8_t(codes[i]);
+                                to.resize(ZSTD_compressBound(kept.bytes(k)));
+                                std::size_t const r = zcompress(to.data(), to.size(), bytes, kept.bytes(k), 1);
+                                if (ZSTD_isError(r)) { std::cerr << "zstd: " << ZSTD_getErrorName(r) << std::endl; std::abort(); }
+                                kept.packed[k].assign(to.begin(), to.begin() + std::ptrdiff_t(r));
+                        });
+                        kept.used = slice_;
+                        packed_ += bytes_of(kept);
+                }
+                current_ = nullptr;
+                make_room();
+        }
+        void begin_group(std::size_t, Group const&) override {}
+        void end_group() override {}
+        void put(int, std::uint64_t, Pos const&, std::uint16_t) override { std::abort(); }
+        std::uint16_t at(int, std::uint64_t) const override { std::abort(); }
+        std::uint16_t read(int side, Pos const& p) const override
+        {
+                slices::Slot at = first(p);
+                at.index += cut_.king_index(p);
+                if (current_ && at.slice == slice_) return current_->at(side, at.index);
+                if (current_ && one_ && at.slice == cut_.mirrored(slice_)) return current_->at(1, at.index);    // the mirror image, with Black to move
+                Kept const& kept = kept_[std::size_t(side)][at.slice];
+                if (kept.size == 0) { std::cerr << "a slice asked for before it is solved: " << fen_of(p) << std::endl; std::abort(); }
+                std::uint64_t const k = at.index / CHUNK, i = at.index % CHUNK;
+                std::uint8_t const* raw = kept.raw[k].load(std::memory_order_acquire);
+                if (!raw) raw = unpack(kept, k);
+                if (!depths_) return wdl::value(Outcome(int(raw[i]) - 2));
+                return from_depth(kept.wide ? reinterpret_cast<std::uint16_t const*>(raw)[i] : raw[i]);
+        }
+};
+
+// gen of a material in slices (src/slices.hpp), by configuration of the men: each is solved, compressed and forgotten before
+// the next, so what it takes in memory is a slice and the files. The values are those of a build of the whole
+template<class ExecutionPolicy>
+bool build_slices(std::string const& dir, Material c, std::pair<std::uint64_t, std::uint64_t> const& buckets, ExecutionPolicy const& policy)
+{
+        auto const t0 = std::chrono::steady_clock::now();
+        MatIndex const& mi = mat_index(c);
+        bool const one = one_sided(c);
+        slices::Slices const& cut = slices_of(c, buckets);
+        if (!fits(c, slices_need(c, cut), true)) return false;
+        std::cout << "slices: " << thousands(cut.number()) << ", " << buckets.first << " of White's men x " << buckets.second << " of Black's" << std::endl;
+        g_dir = dir;
+        open_inputs(dir, c);
+        g_current = c;
+        g_frozen = true;
+        g_inputs.open(c);
+        g_stats = {};
+        Granularity const granularity = std::exchange(g_granularity, Granularity::configuration);      // a man move leaves its group
+        std::uint64_t const room = 2 * slices_largest(cut);
+        std::uint64_t const need = slices_need(c, cut), claim = g_mem_mb != 0 ? g_mem_mb << 20 : physical_bytes() / 4 * 3;
+        SolvedSlices done(cut, one, room, claim > need ? claim - need : 0);
+        g_sink = &done;
+        SliceFiles files(dir, c, cut);
+        std::array<SideStats, 2> stats;
+        std::array<Counts, 2> counts;
+        double t_solve = 0, t_count = 0, t_dep = 0, t_final = 0, t_kept = 0, t_write = 0;
+        std::uint64_t largest = 0, left_out = 0;
+        reset_peak_rss();
+        write_log_head();
+        for (std::uint64_t n = 0; n < cut.number(); ++n) {
+                if (one && cut.mirrored(n) < n) continue;               // solved with its mirror image
+                auto const t = std::chrono::steady_clock::now();
+                slices::Part const part{ .mi = &mi, .one = one && cut.mirrored(n) == n, .slices = &cut, .slice = n };
+                std::uint64_t const size = part.size();
+                largest = std::max(largest, size);
+                std::unique_ptr<DepthSink<std::uint16_t>> sink;
+                if (only_outcomes()) sink = wdl::make_sink(part);
+                else sink = std::make_unique<ByteSink>(part);
+                done.solving(n, *sink);
+                std::vector<Group> groups(cut.configurations(n));
+                for (std::uint64_t u = 0; u < groups.size(); ++u) {
+                        Group& g = groups[u];
+                        Pos p;
+                        g.mi = &mi; g.K = g.P = mi.kings(); g.count = 1; g.only = cut.men(n, u);
+                        mi.place(g.only, 0, 1, p);
+                        g.white = white_tempo(p.m[0]);
+                        g.distance = g.white + black_tempo(p.m[1]);
+                }
+                std::ranges::sort(groups, {}, &Group::only);            // the men index: a build order
+                if (part.one) pair_twins(groups);
+                std::vector<std::size_t> todo;
+                for (std::size_t k = 0; k < groups.size(); ++k) if (!solved_with_twin(groups[k], k)) todo.push_back(k);
+                solve_waves(groups, todo, policy, 2 * std::uint64_t(g_threads - 1) * mi.kings() <= size, [&](std::size_t k, auto const& how, bool alone) {
+                        Group& g = groups[k];
+                        g.load();
+                        sink->begin_group(k, g);
+                        solve_group(g, *sink, how, alone);
+                        sink->end_group();
+                        g.release();
+                }, [&] { done.tidy(); });
+                t_solve += seconds_since(t);
+                auto lap = std::chrono::steady_clock::now();
+                auto const timed = [&](double& sum) { sum += seconds_since(lap); lap = std::chrono::steady_clock::now(); };
+                auto const* const bytes = dynamic_cast<ByteSink const*>(sink.get());
+                auto const* const cells = dynamic_cast<wdl::Sink const*>(sink.get());
+                if (bytes && bytes->beyond()) { std::cerr << "a depth beyond the last escape token" << std::endl; return false; }
+                auto const depths = [&](int s, std::uint64_t lo, std::span<std::uint16_t> out) { if (bytes) bytes->depths(s, lo, out); else cells->depths(s, lo, out); };
+                SubTables st;
+                std::array<Counts, 2> found;
+                for (int s = 0; s < part.sides(); ++s) {
+                        DepthCounts const per_depth = depth_counts(part, s, depths, policy);
+                        for (std::size_t d = 1; d < DEPTHS; ++d) if (per_depth[d] != 0) found[std::size_t(s)].emplace_hint(found[std::size_t(s)].end(), from_depth(int(d)), std::int64_t(per_depth[d]));
+                        for (auto const& [value, m] : found[std::size_t(s)]) counts[one ? 0 : std::size_t(s)][value] += m;
+                }
+                timed(t_count);
+                dep_sub_tables(part, depths, policy, st);
+                timed(t_dep);
+                if (st.depths != found) { std::cerr << probe_name(c) << ": the depths of a slice differ from those counted" << std::endl; return false; }
+                st.kept = -1;                                           // the files choose the side to keep
+                probe_sub_tables(part, depths, policy, st);
+                left_out += st.left_out;
+                timed(t_final);
+                if (g_write_stats) longest_of_slice(part, one, found, depths, policy, stats);
+                timed(t_count);
+                int most = 0;
+                for (auto const& side : found) if (!side.empty()) for (std::uint16_t const v : side | std::views::keys) most = std::max(most, to_depth(v));
+                done.keep(part, depths, most, policy);
+                timed(t_kept);
+                files.add(n, std::move(st));
+                timed(t_write);
+        }
+        g_inputs.close();
+        g_sink = nullptr;
+        g_frozen = false;
+        g_granularity = granularity;
+        if (g_write_stats) {
+                for (int s = 0; s < sides(c); ++s) {
+                        SideStats& S = stats[std::size_t(s)];
+                        S.draws = mi.size;
+                        for (auto const& [value, n] : counts[std::size_t(s)]) {
+                                auto& v = is_win(value) ? S.win : S.loss;
+                                v.resize(std::size_t(plies(value)) + 1, 0);
+                                v.back() = std::uint64_t(n);
+                                S.draws -= std::uint64_t(n);
+                        }
+                }
+                write_stats_file(dir, c, mi, stats);
+        }
+        auto const tw = std::chrono::steady_clock::now();
+        FileBytes const fb = files.finish();
+        t_write += seconds_since(tw);
+        std::uint64_t const positions = 2 * mi.size;
+        double const sec = seconds_since(t0);
+        std::cout << "material " << probe_name(c) << " " << metric_name() << " in slices: " << thousands(mi.men) << " configurations, " << thousands(positions) << " positions, the largest slice " << thousands(largest)
+                  << " a side, peak RSS " << thousands(peak_rss_mb()) << " MB, " << duration(sec) << std::endl;
+        std::cout << "probe files " << (only_outcomes() ? std::string() : probe_path(dir, c, DEPTH) + " " + thousands(fb.bytes[1]) + " bytes, ") << probe_path(dir, c, WDL) << " " << thousands(fb.bytes[2]) << " bytes ("
+                  << thousands(left_out) << " capture positions left out): solve " << duration(t_solve) << ", counts " << duration(t_count) << ", dependency tables " << duration(t_dep) << ", probe files " << duration(t_final)
+                  << ", writing " << duration(t_write) << ", kept for later slices " << duration(t_kept) << " (" << thousands(done.most_packed()) << " bytes at most, " << thousands(done.scratch_bytes()) << " to a scratch file, " << thousands(done.times()) << " times a chunk unpacked)" << std::endl;
+        print_stats(c, positions, mi.men, sec);
+        return true;
 }
 
 // ---- reading the probe files
@@ -4226,7 +4421,7 @@ int check_material(std::string const& dir, std::string const& name)
                 std::memcpy(&h, bytes.data(), sizeof h);
                 std::uint64_t trailer = 0;
                 for (int k = 0; k < 8; ++k) trailer |= std::uint64_t(bytes[bytes.size() - 8 + std::size_t(k)]) << (8 * k);
-                std::uint64_t const x = xxh64_pages(bytes.data(), bytes.size() - 8);
+                std::uint64_t const x = probe_file_hash(std::span(bytes).first(bytes.size() - 8));
                 std::string why;
                 if (h.file_bytes != bytes.size()) why = std::format("{} bytes, the header says {}", bytes.size(), h.file_bytes);
                 else if (x != trailer) why = std::format("XXH64 {:016x}, the file ends with {:016x}", x, trailer);
@@ -4697,7 +4892,7 @@ bool write_dep(std::string const& dir, Material c, ExecutionPolicy const& policy
         SubTables st;
         write_log_head();
         dep_sub_tables(whole_of(c), depths, policy, st);
-        std::uint64_t const bytes = write_files(dir, c, std::span(&st, 1)).bytes[0];
+        std::uint64_t const bytes = write_files(dir, c, st).bytes[0];
         g_frozen = false;
         std::cout << "dep " << probe_name(c) << ": " << thousands(bytes) << " bytes (." << file_kind(DEPTH) << ' ' << thousands(std::filesystem::file_size(probe_path(dir, c, DEPTH)))
                   << "), " << duration(seconds_since(t0)) << std::endl;
@@ -4725,7 +4920,7 @@ bool reencode(std::string const& dir, std::string const& out_dir, Material c, Ex
         SubTables st;
         write_log_head();
         probe_sub_tables(whole_of(c), [&](int s, std::uint64_t lo, std::span<std::uint16_t> out) { for (std::uint16_t& x : out) x = std::uint16_t(d[std::size_t(s)].at(lo++)); }, policy, st);
-        write_files(out_dir, c, std::span(&st, 1));
+        write_files(out_dir, c, st);
         std::cout << "reencode " << probe_name(c) << ": decoded in " << duration(t_decode) << ", written in " << duration(seconds_since(tw)) << " on " << g_threads
                   << " threads" << (g_repair_ref ? " (reference compressor)" : "") << ", peak RSS while writing " << thousands(peak_rss_mb()) << " MB" << std::endl;
         return true;

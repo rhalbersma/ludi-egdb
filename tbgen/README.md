@@ -112,6 +112,13 @@ reader refuses a file with another tag; after the last page (written whole) come
 Boost.Hash2, computed page by page) of every byte before them, the same as `xxhsum -H64` of the file without its last
 8 bytes.
 
+**In slices.** `slice=N` builds a material of more than N positions a side in slices of about N (`src/slices.hpp`): the
+placements of White's and of Black's men are cut into buckets, and each pair of buckets is solved, compressed and written
+before the next. A file then has a sub-table per slice, and its front part comes after the data (`syzygy_layouts/package.hpp`);
+its XXH64 covers the header last, since the header is known last. The values are those of a build without slices. A solved
+slice stays in memory, compressed, while a later one can ask for it, and goes to a scratch file (in `EGDB_SCRATCH`, else the
+store) when `mem=` or the machine leaves no room.
+
 A material that is its own colour mirror (the same men and the same kings on both sides, e.g. `12-06-06-03-03`) has one
 sub-table per file, White to move: with Black to move a position is its mirror image with White to move, and every
 reader mirrors it first. Its build uses one table for both sides (the material solved whole). By `tempi` or
