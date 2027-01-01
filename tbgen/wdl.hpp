@@ -196,8 +196,9 @@ public:
         {
                 if (!(one_ && side == 1 && g.twin < 0)) DepthSink::put_block(side, g, lo, values);      // (else the White-to-move values again, mirrored)
         }
-        std::uint16_t read(int side, Pos const& p) const override { return one_ && side == 1 ? at(0, part_.index(mirror(p))) : at(side, part_.index(p)); }
+        std::uint16_t read(int side, Pos const& p) const override { return one_ && side == 1 ? at(0, part_.cell(mirror(p))) : at(side, part_.cell(p)); }
         virtual void depths(int side, std::uint64_t lo, std::span<std::uint16_t> out) const = 0;
+        virtual void held_depths(int side, std::uint64_t lo, std::span<std::uint16_t> out) const = 0;   // the same in the order of the cells
         // the values of a solved material, for a checkpoint
         template<class Archive>
         void state(Archive& a) { for (Words& w : words_) if (!w.empty()) a.bulk(std::as_writable_bytes(std::span(w))); }
@@ -218,17 +219,23 @@ public:
         // of a group with cells of its own
         void put(int side, std::uint64_t, Pos const& p, std::uint16_t v) override
         {
-                if (v != 0) table(one_ ? 0 : side).put(part_.index(one_ && side == 1 ? mirror(p) : p), code(v));
+                if (v != 0) table(one_ ? 0 : side).put(part_.cell(one_ && side == 1 ? mirror(p) : p), code(v));
         }
         void put_block(int side, Group const& g, std::uint64_t lo, std::span<std::uint16_t const> values) override
         {
                 if (!part_.slices) return Sink::put_block(side, g, lo, values);
                 if (one_ && side == 1 && g.twin < 0) return;
                 Cells<Line> const to = table(one_ ? 0 : side);
-                part_.for_each_index(g, side, lo, lo + values.size(), [&](std::uint64_t slot, std::uint64_t q) { if (std::uint16_t const v = values[q - lo]; v != 0) to.put(slot, code(v)); });
+                part_.for_each_cell(g, side, lo, lo + values.size(), [&](std::uint64_t slot, std::uint64_t q) { if (std::uint16_t const v = values[q - lo]; v != 0) to.put(slot, code(v)); });
         }
         std::uint16_t at(int side, std::uint64_t slot) const override { return value(Line::outcome(table(side).get(slot))); }
         void depths(int side, std::uint64_t lo, std::span<std::uint16_t> out) const override
+        {
+                if (!part_.slices || side == 1) return held_depths(side, lo, out);
+                Cells<Line> const t = table(side);
+                part_.slices->for_each_held(part_.slice, lo, lo + out.size(), [&](std::uint64_t i, std::uint64_t held) { out[i - lo] = std::uint16_t(to_depth(value(Line::outcome(t.get(held))))); });
+        }
+        void held_depths(int side, std::uint64_t lo, std::span<std::uint16_t> out) const override
         {
                 Cells<Line> const t = table(side);
                 for (std::uint16_t& d : out) d = std::uint16_t(to_depth(value(Line::outcome(t.get(lo++)))));

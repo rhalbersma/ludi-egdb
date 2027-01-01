@@ -14,10 +14,15 @@
 // The index within a slice, with Black to move: White's men, Black's men over the squares those leave, both as above, then the
 // king index of the whole material (MatIndex). With White to move it is that of the mirror image, so that the side to move
 // comes last (dual indexing), and a position and its mirror image always have the same index.
+//
+// That is the order of the files. In memory, while it is solved and as long as later slices ask for it, a slice has the
+// kings in the order of the position itself whoever is to move (the held index): the moves of a run of positions then lead to
+// runs of positions, with either side to move. With Black to move the two are the same.
 
 #include "materials_6x6.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <mutex>
 #include <numeric>
 #include <utility>
 #include <vector>
@@ -116,6 +121,19 @@ inline std::vector<std::uint64_t> last_from(int n, std::uint64_t placements, std
 class Slices {
         std::uint64_t white_, black_;
         BlackToMove direct_, turned_;                           // of the material, and of its mirror image
+        static constexpr std::uint64_t TABLE = std::uint64_t(1) << 24;
+        mutable std::once_flag made_;
+        mutable std::vector<std::uint32_t> held_;               // of up to TABLE placements of the kings: the held index of each, White to move (the same beside any men)
+
+        void make_held() const
+        {
+                std::uint64_t const kings = direct_.index().kings();
+                if (kings > TABLE) return;
+                held_.resize(kings);
+                std::uint64_t slice = 0;
+                while (configurations(slice) == 0) ++slice;
+                for_each_position(slice, 0, kings, 0, [&](std::uint64_t i, Pos const& p) { held_[i] = std::uint32_t(held_king_index(p)); });
+        }
 
 public:
         // buckets for the men of White and of Black
@@ -146,6 +164,17 @@ public:
                 return { s.slice % white_ * black_ + s.slice / white_, s.index };
         }
         std::uint64_t king_index(Pos const& p) const { return p.stm == 1 ? direct_.index().king_index(p) : turned_.index().king_index(mirror(p)); }
+        std::uint64_t held_king_index(Pos const& p) const { return direct_.index().king_index(p); }
+        // f(i, held) for the indices i of a slice in [lo, hi), in order, with White to move
+        template<class F>
+        void for_each_held(std::uint64_t slice, std::uint64_t lo, std::uint64_t hi, F const& f) const
+        {
+                std::uint64_t const kings = direct_.index().kings();
+                std::call_once(made_, [&] { make_held(); });
+                if (held_.empty()) return for_each_position(slice, lo, hi, 0, [&](std::uint64_t i, Pos const& p) { f(i, i - i % kings + held_king_index(p)); });
+                for (std::uint64_t first = lo - lo % kings; first < hi; first += kings)
+                        for (std::uint64_t i = std::max(lo, first); i < std::min(hi, first + kings); ++i) f(i, first + held_[i - first]);
+        }
         Slot slot(Pos const& p) const
         {
                 Slot const s = first(p);
@@ -182,16 +211,16 @@ struct Part {
                 else mi->for_each_position(lo, hi, stm, f);
         }
 
-        // of a slice: f(i, q) for the local indices q in [lo, hi) of a group of one configuration, i the index of that position with
-        // side to move (Black to move, one: of its mirror image, which has the same). With Black to move both number
-        // the king placements alike
+        // where the value of p is in memory: of a slice the held index; one: p has White to move
+        std::uint64_t cell(Pos const& p) const { return slices ? slices->first(p).index + slices->held_king_index(p) : mi->index(p); }
+        // of a slice: f(i, q) for the local indices q in [lo, hi) of a group of one configuration, i the cell of that position with
+        // side to move (Black to move, one: of its mirror image)
         template<class F>
-        void for_each_index(Group const& g, int side, std::uint64_t lo, std::uint64_t hi, F const& f) const
+        void for_each_cell(Group const& g, int side, std::uint64_t lo, std::uint64_t hi, F const& f) const
         {
-                Pos const p = g.pos(lo, side);
-                std::uint64_t const first = slices->first(p).index;
-                if (side == 1) for (std::uint64_t q = lo; q < hi; ++q) f(first + q, q);
-                else g.for_each_position(lo, hi, side, [&](std::uint64_t q, Pos const& at) { f(first + slices->king_index(at), q); });
+                std::uint64_t const first = slices->first(g.pos(lo, side)).index;        // the same for the mirror image
+                if (one && side == 1) g.for_each_position(lo, hi, side, [&](std::uint64_t q, Pos const& p) { f(first + slices->held_king_index(mirror(p)), q); });
+                else for (std::uint64_t q = lo; q < hi; ++q) f(first + q, q);
         }
 };
 
