@@ -347,12 +347,14 @@ struct ThreadLimit {
 int g_threads = 1;                                              // the threads of this run
 bool g_frozen = false;                                          // during the passes of a build: the probe files are only read
 // The dependency files (dep/<name>.dep: the depth of every position, the capture positions and the draws too; depk/<name>.depk of a
-// dtz: the outcome of every position, for every move out of a material ends the count there), on for build, tbver and plan unless EGDB_DEP=0: a gen reads the dependency files of the materials its moves
+// dtz: the outcome of every position, for every move out of a material ends the count there), for build, tbver and plan of a dtm unless EGDB_DEP=0, of the others with EGDB_DEP=1: a gen reads the dependency files of the materials its moves
 // lead into, and nothing else (a lookup is one read, never a capture search), and writes its own beside the final .dtm and .wdl; ver checks the dependency file against
 // the moves and the final files against the dependency file. They are intermediate: the Snakefile removes one once every job
 // that reads it is done. The other commands (probe, checkall, dep) read the final files
 bool g_dep = false;
-bool dep_from_env() { char const* e = std::getenv("EGDB_DEP"); return !(e && *e == '0'); }
+bool g_exits_in_final = false;                                 // a build without dependency files looks the outcomes of its exits up in the .wdl files (open_inputs)
+// by default of a dtm only: where the exits need just an outcome, the .wdl files give it, so nothing is written for it
+bool dep_from_env() { char const* const e = std::getenv("EGDB_DEP"); return e ? *e != '0' : g_metric == Metric::dtm; }
 
 Material canonical(Material m) { return stored(m) ? m : mirror_of(m); }
 
@@ -719,8 +721,11 @@ std::uint16_t probe(Pos const& p0)
 // the outcome of a position for the side to move
 Outcome probe_wdl(Pos const& p0)
 {
-        if (exits_end_count() && !(p0.m[p0.stm] | p0.k[p0.stm]).empty())
-                if (Input const* const in = g_inputs.find(material_of(p0))) return outcome_of_code(input_code(*in, p0));
+        if (exits_end_count() && !(p0.m[p0.stm] | p0.k[p0.stm]).empty()) {
+                Material const m = material_of(p0);
+                if (Input const* const in = g_inputs.find(m)) return outcome_of_code(input_code(*in, p0));
+                if (g_exits_in_final && canonical(m) != g_current) return probe_file_wdl(p0);
+        }
         return wdl_of(probe(p0));
 }
 
@@ -2726,6 +2731,22 @@ void solve_waves(std::vector<Group> const& groups, std::vector<std::size_t>& tod
 
 slices::Slices const& slices_of(Material m, std::pair<std::uint64_t, std::uint64_t> const& buckets);    // (below)
 
+// the positions per depth of a part, both sides to move, as its files are about to hold them
+template<class Depths, class ExecutionPolicy>
+std::array<Counts, 2> counts_of(slices::Part const& part, Depths const& depths, ExecutionPolicy const& policy)
+{
+        std::array<Counts, 2> counts;
+        for (int s = 0; s < part.sides(); ++s) {
+                DepthCounts const n = depth_counts(part, s, depths, policy);
+                for (std::size_t d = 1; d < n.size(); ++d) if (n[d] != 0) counts[std::size_t(s)][from_depth(int(d))] = std::int64_t(n[d]);
+        }
+        return counts;
+}
+
+// Without dependency files and with exits that need only an outcome: EGDB_FLAT=1 decodes every input into memory first; else each
+// exit is looked up in the mapped .wdl files, a position with a capture as the best of its captures
+bool flat_inputs() { static bool const flat = [] { char const* const e = std::getenv("EGDB_FLAT"); return e && *e == '1'; }(); return flat; }
+
 template<class ExecutionPolicy>
 bool build_slices(std::string const& dir, Material c, std::pair<std::uint64_t, std::uint64_t> const& buckets, ExecutionPolicy const& policy);
 
@@ -2738,7 +2759,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         if (!stored(c)) { std::cerr << probe_name(c) << " is the mirror of a stored material" << std::endl; return false; }
         g_dir = dir;
         MatIndex const& mi = mat_index(c);
-        if (g_slice != 0 && g_dep && !in_limited_ending(c))
+        if (g_slice != 0 && (g_dep || exits_end_count()) && !in_limited_ending(c))
                 if (auto const buckets = slices::buckets(mi, g_slice); buckets.first * buckets.second > 1) return build_slices(dir, c, buckets, policy);
         auto groups = groups_of(c);
         if (MemoryNeed const need = memory_need(c); !fits(c, (g_group_files && !g_sink_auto ? need.rung1 : std::min(need.rung0, g_sink_auto ? need.rung1 : need.rung0)) - input_bytes(c), false)) return false;
@@ -2755,12 +2776,12 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         bool const by_dtm = g_metric == Metric::wdl && in_limited_ending(c);     // its moves are counted: the outcomes of its dtm
         if (by_dtm) {
                 g_metric = Metric::dtm;
-                g_dep = false;
+                bool const dep = std::exchange(g_dep, false);
                 std::string why;
                 open_inputs(dir, c);
                 if (!open_depth_files(dir, c, &why)) { std::cerr << why << "; the wdl of this ending is made from its dtm, build that first" << std::endl; return false; }
                 g_metric = Metric::wdl;
-                g_dep = true;
+                g_dep = dep;
         }
         else open_inputs(dir, c);
         g_current = c;
@@ -2769,7 +2790,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         std::uint64_t const spare = input_room(memory_need(c)), tables = 2 * (groups.empty() ? 0 : std::ranges::max(groups, {}, &Group::P).P),
                             side_by_side = std::uint64_t(g_threads - 1) * tables;     // the engine's tables of a group per thread
         bool const room = side_by_side <= spare;
-        if (by_dtm) {} else if (g_dep) g_inputs.open(c); else flatten_inputs(c, policy);
+        if (by_dtm) {} else if (g_dep) g_inputs.open(c); else if (!exits_end_count() || flat_inputs()) flatten_inputs(c, policy);
         double const t_inputs = seconds_since(ti);
         std::unique_ptr<DepthSink<std::uint16_t>> sink;
         if (only_outcomes()) sink = wdl::make_sink(whole_of(c));
@@ -2896,14 +2917,13 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         std::printf("%s writing: the sub-tables %s on %d threads (resident %s MB)\n", rtb::date_time().c_str(), st.together ? "side by side" : "one at a time", g_threads,
                     thousands(rss_bytes() >> 20).c_str());
         write_log_head();
-        if (g_dep) {
-                // every position is read here, so the depths can be held against those the engine counted: a table gone bad in
-                // memory, or a snapshot on the disk, does not become a file
-                dep_sub_tables(whole_of(c), depths, policy, st);
-                if (st.depths != counts) { std::cerr << probe_name(c) << ": the depths differ from those counted while solving" << std::endl; return false; }
-        }
+        // every position is read here, so the depths can be held against those the engine counted: a table gone bad in
+        // memory, or a snapshot on the disk, does not become a file
+        if (g_dep) dep_sub_tables(whole_of(c), depths, policy, st);
+        else st.depths = counts_of(whole_of(c), depths, policy);
+        if (st.depths != counts) { std::cerr << probe_name(c) << ": the depths differ from those counted while solving" << std::endl; return false; }
         probe_sub_tables(whole_of(c), depths, policy, st);
-        if (g_dep && exits_end_count()) st.kept = kept_side(st);
+        if (exits_end_count() && (g_dep || !flat_inputs())) st.kept = kept_side(st);
         FileBytes const fb = write_files(dir, c, st);
         if (saved) { saved->finished(); saved->remove(); g_checkpoint = nullptr; }
         double const t_write = seconds_since(tw);
@@ -3527,6 +3547,7 @@ public:
                 write(p.dat.data(), p.dat.size());
                 p.dat = {};
         }
+        bool begun() const { return f_ != nullptr; }
         // the whole file on the disk under its name; its size
         std::uint64_t finish()
         {
@@ -3596,7 +3617,7 @@ public:
         {
                 if (choose_ && kept_ < 0) decide();
                 FileBytes out;
-                for (std::size_t k = 0; k < 3; ++k) if (k != 1 || !only_outcomes()) out.bytes[k] = files_[k]->finish();
+                for (std::size_t k = 0; k < 3; ++k) if (files_[k]->begun()) out.bytes[k] = files_[k]->finish();
                 return out;
         }
 };
@@ -3818,7 +3839,7 @@ bool build_slices(std::string const& dir, Material c, std::pair<std::uint64_t, s
         open_inputs(dir, c);
         g_current = c;
         g_frozen = true;
-        g_inputs.open(c);
+        if (g_dep) g_inputs.open(c);
         g_stats = {};
         Granularity const granularity = std::exchange(g_granularity, Granularity::configuration);      // a man move leaves its group
         std::uint64_t const room = 2 * slices_largest(cut);
@@ -3884,7 +3905,8 @@ bool build_slices(std::string const& dir, Material c, std::pair<std::uint64_t, s
                 done.keep(part, held, most, policy);
                 if (bytes) bytes->to_file_order(policy);
                 timed(t_kept);
-                dep_sub_tables(part, depths, policy, st);
+                if (g_dep) dep_sub_tables(part, depths, policy, st);
+                else st.depths = counts_of(part, depths, policy);
                 timed(t_dep);
                 if (st.depths != found) { std::cerr << probe_name(c) << ": the depths of a slice differ from those counted" << std::endl; return false; }
                 st.kept = -1;                                           // the files choose the side to keep
@@ -4070,6 +4092,7 @@ void open_inputs(std::string const& dir, Material c)
                 }
                 return;
         }
+        g_exits_in_final = exits_end_count() && !flat_inputs();
         std::vector<Material> todo = successors_of(c);
         std::set<Material> done;
         while (!todo.empty()) {
@@ -4079,7 +4102,9 @@ void open_inputs(std::string const& dir, Material c)
                 mat_index(m);
                 mat_index(mirror_of(m));
                 std::string why;
-                if (!open_depth_files(dir, m, &why)) { std::cerr << why << std::endl; std::exit(1); }
+                bool const outcomes = g_exits_in_final;
+                if (!(outcomes ? open_probe_file(dir, m, WDL, &why) : open_depth_files(dir, m, &why))) { std::cerr << why << std::endl; std::exit(1); }
+                if (outcomes) for (auto const& file : g_files.at({ m, 1 }).K.files) file.prefetch(0, file.size());
                 for (Material const n : successors_of(m)) todo.push_back(n);
         }
 }
@@ -5125,7 +5150,7 @@ int main(int argc, char* argv[])
                 if (par && !limit) g_threads = int(std::thread::hardware_concurrency());
                 g_dep = dep_from_env();
                 if (only_outcomes()) {
-                        g_dep = g_byte_sink = true;             // its inputs are the dependency files, its table the sink
+                        g_byte_sink = true;                     // its table is the sink
                         g_sink_auto = g_group_files = g_write_stats = false;    // (no plies to count)
                 }
                 bool const ok = par ? build_material(a[1], mat_at(2), std::execution::par) : build_material(a[1], mat_at(2), std::execution::seq);
