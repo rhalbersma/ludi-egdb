@@ -47,7 +47,9 @@ cmake -B build ${EGDB_DOWNLOAD_DIR:+-DEGDB_DOWNLOAD_DIR=$EGDB_DOWNLOAD_DIR} > "$
 t0=$(date +%s); cmake --build build -j"$CORES" > "$OUT/build.log" 2>&1 || fail "build ($OUT/build.log)"
 echo "build: $(( $(date +%s) - t0 )) s, $(grep -c 'warning:' "$OUT/build.log") warnings, $(ls build | grep -c -- '-tbgen$') tbgen binaries"
 if [ -f src/repair_par_test.cpp ]; then
-    g++ -O2 -std=gnu++23 -march=native -Isrc src/repair_par_test.cpp -o "$OUT/repair_par_test" || fail "repair_par_test compile"
+    # a fixed level with AVX2 and BMI2, not native: the same program on every machine
+    march=(); [ "$(uname -m)" = x86_64 ] && march=(-march=x86-64-v3)
+    g++ -O2 -std=gnu++23 "${march[@]}" -Isrc src/repair_par_test.cpp -o "$OUT/repair_par_test" || fail "repair_par_test compile"
     "$OUT/repair_par_test" 5000000 40 1 2 4 "$CORES" > "$OUT/repair_par_test.log" 2>&1 || fail "repair_par_test ($OUT/repair_par_test.log)"
     echo "repair_par_test: ok ($(tail -1 "$OUT/repair_par_test.log"))"
 fi

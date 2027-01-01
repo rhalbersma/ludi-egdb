@@ -4,12 +4,12 @@
 //          http://www.boost.org/LICENSE_1_0.txt)
 
 // Test of the lookup's line functions of tables.hpp against plain references, in whichever form the build compiles:
-// AVX2 and BMI2 (-march=native on x86), or the portable code (-march=x86-64, or ARM). Random pages: the line of a
+// AVX2 and BMI2 (-march=x86-64-v3 on x86), or the portable code (-march=x86-64, or ARM). Random pages: the line of a
 // position from the page header (counts16, totals32, Elias-Fano), the symbol of a position in a line of 12- or 10-bit
 // codes (plain and tagged lengths), and CRC32C (the instruction where there is one, against the table and a known
 // value).
 //
-// build: g++-14 -std=c++23 -O2 -march=native  -I<xstd-ints>/include syzygy_layouts/simd_test.cpp -o simd_test
+// build: g++-14 -std=c++23 -O2 -march=x86-64-v3 -I<xstd-ints>/include syzygy_layouts/simd_test.cpp -o simd_test
 //        g++-14 -std=c++23 -O2 -march=x86-64  -I<xstd-ints>/include syzygy_layouts/simd_test.cpp -o simd_test_portable
 // usage: simd_test [pages = 20000]
 

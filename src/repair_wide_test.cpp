@@ -1,6 +1,6 @@
 // Test of src/repair_vf.hpp: the 12-bit RePair through compress_wide_source, with the sequence on disk until it fits
 // the given number of symbols, against compress_wide in memory: the files and final sequences must be identical.
-//   g++ -O2 -std=gnu++23 -march=native -Isrc src/repair_wide_test.cpp -o repair_wide_test
+//   g++ -O2 -std=gnu++23 -march=x86-64-v3 -Isrc src/repair_wide_test.cpp -o repair_wide_test
 //   ./repair_wide_test 50000000 0 0 x                  in memory
 //   ./repair_wide_test 50000000 1 1000000 seq.tmp      on disk down to a million symbols
 // the disk-then-memory 12-bit RePair against the in-memory one: the same grammar and sequence, byte for byte
